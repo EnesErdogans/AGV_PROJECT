@@ -1,0 +1,11 @@
+# Sabit cihaz adları: /dev/rover-arduino ve /dev/rover-lidar
+# Kurulum: sudo cp tools/99-rover.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+# ModemManager'ın Arduino'yu "modem" sanıp portu meşgul etmesini engeller.
+
+# RPLIDAR A1/A2 (CP2102 USB-seri)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", SYMLINK+="rover-lidar", ENV{ID_MM_DEVICE_IGNORE}="1"
+# Orijinal Arduino Mega 2560 (16U2)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2341", SYMLINK+="rover-arduino", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2a03", SYMLINK+="rover-arduino", ENV{ID_MM_DEVICE_IGNORE}="1"
+# Klon Mega (CH340)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", SYMLINK+="rover-arduino", ENV{ID_MM_DEVICE_IGNORE}="1"

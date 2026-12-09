@@ -1,0 +1,20 @@
+[Unit]
+Description=AGV SLAM (slam_toolbox + robot modeli) — agv servisinin yayınladığı /scan ve /odom ile harita çıkarır
+After=agv.service
+# Kalibrasyondan sonra: sudo systemctl restart agv-slam (enkoder:=auto dosyayı yeniden okur)
+Requires=agv.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__DIR__
+ExecStart=/bin/bash -c 'for f in /opt/ros/*/setup.bash; do [ -f "$$f" ] && . "$$f" && break; done; exec ros2 launch "__DIR__/ros/agv_slam.launch.py" enkoder:=$${AGV_ENKODER:-auto}'
+EnvironmentFile=-/etc/default/agv
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

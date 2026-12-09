@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGV — IMU 3B</title>
+<style>
+  :root { --bg:#0b1016; --card:#121a24; --line:#1f2b3a; --ink:#e2e8f0; --mut:#8b9bb0; --acc:#38bdf8; --org:#f59e0b; --ok:#22c55e; --bad:#ef4444; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.4 system-ui, sans-serif; height:100vh; display:grid;
+         grid-template-columns: 1fr 300px; grid-template-rows: 44px 1fr 190px; }
+  header { grid-column:1/3; display:flex; align-items:center; gap:12px; padding:0 14px; border-bottom:1px solid var(--line); }
+  header b { font-size:15px; }
+  .pill { padding:2px 8px; border-radius:99px; border:1px solid var(--line); color:var(--mut); font-size:12px; }
+  .pill.ok { color:var(--ok); border-color:#14532d; } .pill.bad { color:var(--bad); border-color:#7f1d1d; } .pill.warn { color:var(--org); border-color:#78350f; }
+  header .sp { flex:1; }
+  button { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:5px 10px; cursor:pointer; font:inherit; font-size:13px; }
+  button:hover { border-color:var(--acc); }
+  #view { position:relative; border-right:1px solid var(--line); min-height:0; }
+  #c3 { width:100%; height:100%; display:block; cursor:grab; }
+  #hint { position:absolute; left:12px; bottom:10px; color:var(--mut); font-size:12px; }
+  aside { padding:12px; overflow:auto; }
+  .big { display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-bottom:12px; }
+  .big div { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px; text-align:center; }
+  .big small { display:block; color:var(--mut); font-size:11px; }
+  .big span { font:600 20px ui-monospace, monospace; }
+  table { width:100%; border-collapse:collapse; font:12.5px ui-monospace, monospace; }
+  td { padding:3px 4px; border-bottom:1px solid var(--line); } td:first-child { color:var(--mut); font-family:system-ui; }
+  td.r { text-align:right; }
+  h3 { margin:14px 0 6px; font-size:12px; color:var(--mut); text-transform:uppercase; letter-spacing:.05em; }
+  #chart { grid-column:1/3; border-top:1px solid var(--line); position:relative; }
+  #ch { width:100%; height:100%; display:block; }
+  .leg { position:absolute; right:12px; top:6px; font-size:12px; color:var(--mut); display:flex; gap:12px; }
+  .leg i { display:inline-block; width:14px; height:3px; vertical-align:middle; margin-right:4px; }
+  @media (max-width: 760px) { body { grid-template-columns:1fr; grid-template-rows:44px 55vh auto 160px; } aside { border-top:1px solid var(--line); } #chart { grid-column:1; } header { grid-column:1; } }
+</style>
+</head>
+<body>
+<header>
+  <b>IMU 3B</b>
+  <span class="pill" id="pConn">bağlanıyor…</span>
+  <span class="pill" id="pChip">—</span>
+  <span class="pill" id="pCal">—</span>
+  <span class="sp"></span>
+  <button id="zeroYaw" title="Aracın şu anki yönünü 0° kabul et">Yönü sıfırla</button>
+  <button id="camReset">Görünümü sıfırla</button>
+</header>
+
+<div id="view"><canvas id="c3"></canvas><div id="hint">sürükle: döndür · tekerlek: yakınlaş · çift tık: üstten bak</div></div>
+
+<aside>
+  <div class="big">
+    <div><small>Yön (yaw)</small><span id="vYaw">—</span></div>
+    <div><small>Yatış (roll)</small><span id="vRoll">—</span></div>
+    <div><small>Yunuslama (pitch)</small><span id="vPitch">—</span></div>
+  </div>
+  <h3>Jiroskop (°/sn)</h3>
+  <table><tr><td>x (yatış hızı)</td><td class="r" id="gx">—</td></tr><tr><td>y (yunuslama hızı)</td><td class="r" id="gy">—</td></tr>
+         <tr><td>z (dönüş hızı, düzeltilmiş)</td><td class="r" id="gz">—</td></tr><tr><td>z sıfır kayması</td><td class="r" id="bias">—</td></tr></table>
+  <h3>İvmeölçer (g)</h3>
+  <table><tr><td>x</td><td class="r" id="ax">—</td></tr><tr><td>y</td><td class="r" id="ay">—</td></tr><tr><td>z</td><td class="r" id="az">—</td></tr>
+         <tr><td>toplam</td><td class="r" id="an">—</td></tr></table>
+  <h3>Yön tutma</h3>
+  <table><tr><td>durum</td><td class="r" id="hold">—</td></tr><tr><td>hedef yön</td><td class="r" id="holdT">—</td></tr>
+         <tr><td>düzeltme</td><td class="r" id="holdC">—</td></tr></table>
+  <h3>Bilgi</h3>
+  <table><tr><td>çip / adres</td><td class="r" id="chip">—</td></tr><tr><td>okuma hatası</td><td class="r" id="err">—</td></tr><tr><td>durum</td><td class="r" id="st">—</td></tr></table>
+</aside>
+
+<div id="chart"><canvas id="ch"></canvas>
+  <div class="leg"><span><i style="background:#38bdf8"></i>yatış °</span><span><i style="background:#a78bfa"></i>yunuslama °</span><span><i style="background:#f59e0b"></i>dönüş hızı °/sn</span><span>son 10 sn</span></div></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let ws = null, I = null, H = null, lastT = 0;
+const hist = [];                          // [t, roll, pitch, gz]
+// gösterilen açı yumuşatılır (veri 30 Hz, ekran 60 Hz)
+const sm = { yaw: 0, roll: 0, pitch: 0, init: false };
+
+function connect() {
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => { ws.send(JSON.stringify({ type: "sub", imu: true })); pill("pConn", "bağlı", "ok"); };
+  ws.onclose = () => { pill("pConn", "bağlantı yok", "bad"); setTimeout(connect, 1000); };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === "imu") { I = m.imu; H = m.hold; lastT = performance.now(); push(); panel(); }
+    else if (m.type === "state" && !I && m.imu) { I = m.imu; panel(); }
+  };
+}
+function pill(id, txt, cls) { const p = $(id); p.textContent = txt; p.className = "pill " + (cls || ""); }
+function f(v, d = 1, w = 0) { return v == null ? "—" : (v >= 0 ? " " : "") + Number(v).toFixed(d); }
+
+function push() {
+  const t = performance.now() / 1000;
+  hist.push([t, I.roll, I.pitch, I.gz]);
+  while (hist.length && hist[0][0] < t - 10) hist.shift();
+}
+function panel() {
+  if (!I) return;
+  if (!I.enabled) { pill("pChip", "IMU kapalı (config)", ""); return; }
+  pill("pChip", I.connected ? (I.chip + " " + I.addr) : "IMU yok", I.connected ? "ok" : "bad");
+  pill("pCal", I.calibrated ? "kalibre" : "kalibre ediliyor — kıpırdatma", I.calibrated ? "ok" : "warn");
+  $("vYaw").textContent = f(I.yaw) + "°"; $("vRoll").textContent = f(I.roll) + "°"; $("vPitch").textContent = f(I.pitch) + "°";
+  const g = I.gyro || [0, 0, 0], a = I.acc || [0, 0, 0];
+  $("gx").textContent = f(g[0], 2); $("gy").textContent = f(g[1], 2); $("gz").textContent = f(I.gz, 2); $("bias").textContent = f(I.bias, 3);
+  $("ax").textContent = f(a[0], 3); $("ay").textContent = f(a[1], 3); $("az").textContent = f(a[2], 3);
+  $("an").textContent = f(Math.hypot(a[0], a[1], a[2]), 3);
+  $("chip").textContent = (I.chip || "—") + " " + (I.addr || ""); $("err").textContent = I.errors; $("st").textContent = I.status;
+  if (H) {
+    $("hold").textContent = H.active ? "KİLİTLİ" : "serbest";
+    $("holdT").textContent = H.target == null ? "—" : f(H.target) + "°";
+    $("holdC").textContent = Math.round((H.corr || 0) * 100) + " %";
+  }
+}
+
+// ------------------------------------------------------------------ 3B çizim
+// Dünya: ROS düzeni — x ileri, y sol, z yukarı. Araç: 0,8 × 0,6 × 0,25 m kutu.
+const cam = { az: -2.35, el: 0.55, dist: 3.2 };
+const CAM0 = { ...cam };
+const L = 0.8, W = 0.6, Hh = 0.25;
+const box = (() => {
+  const v = [];
+  for (const x of [-L / 2, L / 2]) for (const y of [-W / 2, W / 2]) for (const z of [0.08, 0.08 + Hh]) v.push([x, y, z]);
+  // yüzler (dışa bakan sıra): -x, +x, -y, +y, -z, +z
+  const F = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+  return { v, F };
+})();
+const COLORS = [[60, 80, 110], [245, 158, 11], [56, 120, 200], [56, 120, 200], [30, 40, 55], [70, 130, 210]]; // +x (ön) turuncu
+
+function rot(p, roll, pitch, yaw) {          // R = Rz(yaw)·Ry(pitch)·Rx(roll)
+  let [x, y, z] = p;
+  let c = Math.cos(roll), s = Math.sin(roll); [y, z] = [c * y - s * z, s * y + c * z];
+  c = Math.cos(pitch); s = Math.sin(pitch); [x, z] = [c * x + s * z, -s * x + c * z];
+  c = Math.cos(yaw); s = Math.sin(yaw); [x, y] = [c * x - s * y, s * x + c * y];
+  return [x, y, z];
+}
+function project(p, Wd, Ht) {
+  // kamera: hedef (0,0,0.2) etrafında az/el açısında, dist uzaklıkta
+  const ce = Math.cos(cam.el), se = Math.sin(cam.el), ca = Math.cos(cam.az), sa = Math.sin(cam.az);
+  const cp = [cam.dist * ce * ca, cam.dist * ce * sa, 0.2 + cam.dist * se];
+  const fwd = [-ce * ca, -ce * sa, -se];                       // kameradan hedefe
+  const right = [fwd[1], -fwd[0], 0]; const rn = Math.hypot(right[0], right[1]) || 1; right[0] /= rn; right[1] /= rn;
+  const up = [right[1] * fwd[2] - 0 * fwd[1], 0 * fwd[0] - right[0] * fwd[2], right[0] * fwd[1] - right[1] * fwd[0]];
+  const d = [p[0] - cp[0], p[1] - cp[1], p[2] - cp[2]];
+  const zc = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
+  const xc = d[0] * right[0] + d[1] * right[1] + d[2] * right[2];
+  const yc = d[0] * up[0] + d[1] * up[1] + d[2] * up[2];
+  const fl = Math.min(Wd, Ht) * 1.1;
+  return [Wd / 2 + (xc / zc) * fl, Ht / 2 - (yc / zc) * fl, zc];
+}
+
+function draw3d() {
+  const cv = $("c3"), r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  if (cv.width !== Math.round(r.width * dpr) || cv.height !== Math.round(r.height * dpr)) { cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr); }
+  const ctx = cv.getContext("2d"), Wd = cv.width, Ht = cv.height;
+  ctx.fillStyle = "#0b1016"; ctx.fillRect(0, 0, Wd, Ht);
+  if (I && I.enabled) {
+    const k = sm.init ? 0.35 : 1;
+    const dy = ((I.yaw - sm.yaw + 540) % 360) - 180;
+    sm.yaw += dy * k; sm.roll += (I.roll - sm.roll) * k; sm.pitch += (I.pitch - sm.pitch) * k; sm.init = true;
+  }
+  const R = (sm.roll * Math.PI) / 180, P = (sm.pitch * Math.PI) / 180, Y = (sm.yaw * Math.PI) / 180;
+  const line = (a, b, col, w) => { const A = project(a, Wd, Ht), B = project(b, Wd, Ht); if (A[2] <= 0 || B[2] <= 0) return;
+    ctx.strokeStyle = col; ctx.lineWidth = w * dpr; ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.stroke(); };
+  // zemin ızgarası (dünya sabit)
+  for (let i = -3; i <= 3; i++) { line([i * 0.5, -1.5, 0], [i * 0.5, 1.5, 0], "#1f2b3a", 1); line([-1.5, i * 0.5, 0], [1.5, i * 0.5, 0], "#1f2b3a", 1); }
+  // dünya eksenleri: x kırmızı (ilk yön), y yeşil, z mavi
+  line([0, 0, 0], [1.4, 0, 0], "#7f1d1d", 2); line([0, 0, 0], [0, 1.4, 0], "#14532d", 2); line([0, 0, 0], [0, 0, 1.1], "#1e3a8a", 2);
+  const lbl = (p, t, c) => { const A = project(p, Wd, Ht); if (A[2] > 0) { ctx.fillStyle = c; ctx.font = `${12 * dpr}px system-ui`; ctx.fillText(t, A[0] + 4 * dpr, A[1]); } };
+  lbl([1.45, 0, 0], "x (0°)", "#f87171"); lbl([0, 1.45, 0], "y (+90°, sol)", "#4ade80"); lbl([0, 0, 1.15], "z", "#93c5fd");
+  // araç kutusu (painter algoritması)
+  const V = box.v.map((p) => rot(p, R, P, Y)), PV = V.map((p) => project(p, Wd, Ht));
+  const light = [0.4, 0.3, 0.85];
+  const faces = box.F.map((f, i) => {
+    const a = V[f[0]], b = V[f[1]], c = V[f[2]];
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const nn = Math.hypot(...n) || 1; n = n.map((x) => x / nn);
+    const sh = 0.45 + 0.55 * Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]);
+    const depth = f.reduce((s, j) => s + PV[j][2], 0) / 4;
+    return { f, i, sh, depth };
+  }).sort((a, b) => b.depth - a.depth);
+  for (const fc of faces) {
+    const col = COLORS[fc.i].map((c) => Math.round(c * fc.sh));
+    ctx.fillStyle = `rgb(${col})`; ctx.strokeStyle = "#0b1016"; ctx.lineWidth = 1.5 * dpr; ctx.beginPath();
+    fc.f.forEach((j, n) => (n ? ctx.lineTo(PV[j][0], PV[j][1]) : ctx.moveTo(PV[j][0], PV[j][1]))); ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+  // aracın kendi eksenleri ve yön oku
+  const top = 0.08 + Hh;
+  line(rot([0, 0, top], R, P, Y), rot([0.75, 0, top], R, P, Y), "#f59e0b", 3);
+  line(rot([0.75, 0, top], R, P, Y), rot([0.62, 0.07, top], R, P, Y), "#f59e0b", 3);
+  line(rot([0.75, 0, top], R, P, Y), rot([0.62, -0.07, top], R, P, Y), "#f59e0b", 3);
+  line(rot([0, 0, top], R, P, Y), rot([0, 0, top + 0.35], R, P, Y), "#38bdf8", 2);
+  // yön tutma hedefi (zeminde kesikli çizgi)
+  if (H && H.active && H.target != null) {
+    const t = (H.target * Math.PI) / 180; ctx.setLineDash([6 * dpr, 6 * dpr]);
+    line([0, 0, 0.01], [1.3 * Math.cos(t), 1.3 * Math.sin(t), 0.01], "#22c55e", 2); ctx.setLineDash([]);
+    lbl([1.35 * Math.cos(t), 1.35 * Math.sin(t), 0.01], "hedef yön", "#22c55e");
+  }
+  if (!I || (performance.now() - lastT > 1500 && I.enabled)) {
+    ctx.fillStyle = "#8b9bb0"; ctx.font = `${13 * dpr}px system-ui`;
+    ctx.fillText(!I ? "Veri bekleniyor…" : !I.connected ? "IMU bağlı değil: " + I.status : "IMU verisi gelmiyor", 14 * dpr, 22 * dpr);
+  }
+}
+
+function drawChart() {
+  const cv = $("ch"), r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  if (cv.width !== Math.round(r.width * dpr) || cv.height !== Math.round(r.height * dpr)) { cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr); }
+  const ctx = cv.getContext("2d"), Wd = cv.width, Ht = cv.height, pad = 34 * dpr;
+  ctx.fillStyle = "#0b1016"; ctx.fillRect(0, 0, Wd, Ht);
+  let m = 10; for (const h of hist) m = Math.max(m, Math.abs(h[1]), Math.abs(h[2]), Math.abs(h[3]));
+  m = Math.ceil(m / 10) * 10;
+  const Y = (v) => Ht / 2 - (v / m) * (Ht / 2 - 14 * dpr), now = performance.now() / 1000, X = (t) => pad + ((t - now + 10) / 10) * (Wd - pad - 10 * dpr);
+  ctx.strokeStyle = "#1f2b3a"; ctx.lineWidth = 1; ctx.fillStyle = "#8b9bb0"; ctx.font = `${11 * dpr}px ui-monospace, monospace`;
+  for (const v of [-m, -m / 2, 0, m / 2, m]) { ctx.beginPath(); ctx.moveTo(pad, Y(v)); ctx.lineTo(Wd, Y(v)); ctx.stroke(); ctx.fillText(String(v), 4 * dpr, Y(v) + 4 * dpr); }
+  [[1, "#38bdf8"], [2, "#a78bfa"], [3, "#f59e0b"]].forEach(([k, c]) => {
+    ctx.strokeStyle = c; ctx.lineWidth = 1.6 * dpr; ctx.beginPath();
+    hist.forEach((h, i) => (i ? ctx.lineTo(X(h[0]), Y(h[k])) : ctx.moveTo(X(h[0]), Y(h[k])))); ctx.stroke();
+  });
+}
+
+// fareyle kamera
+let drag = null;
+$("c3").addEventListener("pointerdown", (e) => { drag = [e.clientX, e.clientY, cam.az, cam.el]; e.target.setPointerCapture(e.pointerId); e.target.style.cursor = "grabbing"; });
+$("c3").addEventListener("pointermove", (e) => { if (!drag) return;
+  cam.az = drag[2] - (e.clientX - drag[0]) * 0.008; cam.el = Math.max(-0.2, Math.min(1.5, drag[3] + (e.clientY - drag[1]) * 0.006)); });
+$("c3").addEventListener("pointerup", (e) => { drag = null; e.target.style.cursor = "grab"; });
+$("c3").addEventListener("wheel", (e) => { e.preventDefault(); cam.dist = Math.max(1.2, Math.min(10, cam.dist * (e.deltaY > 0 ? 1.1 : 0.9))); }, { passive: false });
+$("c3").addEventListener("dblclick", () => { cam.el = 1.5; cam.az = Math.PI; });
+$("camReset").onclick = () => Object.assign(cam, CAM0);
+$("zeroYaw").onclick = () => ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: "imu_zero" }));
+
+function loop() { draw3d(); drawChart(); requestAnimationFrame(loop); }
+connect(); loop();
+</script>
+</body>
+</html>

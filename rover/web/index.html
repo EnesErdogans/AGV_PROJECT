@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0b0f14">
+<title>AGV Kontrol</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Cpath d=%22M8 1l6 13H2z%22 fill=%22%2338bdf8%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot" id="wsDot"></span>AGV<span class="ver" id="ver"></span></div>
+  <div class="pills">
+    <span class="pill" id="pArd" title="Arduino Mega">ARDUINO <b>—</b></span>
+    <span class="pill" id="pPad" title="Oyun kolu">KOL <b>—</b></span>
+    <span class="pill" id="pCam" title="Kamera">KAMERA <b>—</b></span>
+    <span class="pill" id="pLid" title="LiDAR">LIDAR <b>—</b></span>
+    <span class="pill" id="pEnc" title="Teker enkoderleri">ENKODER <b>—</b></span>
+    <span class="pill" id="pImu" title="IMU (jiroskop)">IMU <b>—</b></span>
+    <span class="pill" id="pBat" title="Batarya (Arduino A0)">BATARYA <b>—</b></span>
+    <span class="pill" id="pPi" title="Raspberry Pi">PI <b>—</b></span>
+  </div>
+  <button id="unlock" class="btn hidden">Kilidi aç</button>
+  <button id="estop" class="estop">E-STOP</button>
+</header>
+
+<div id="banner" class="banner hidden"></div>
+
+<main>
+  <!-- KAMERA -->
+  <section class="card cam">
+    <div class="card-h"><h2>Kamera</h2>
+      <div class="tools">
+        <button class="btn sm tg" id="tgDetect" title="AI nesne tespiti (insan, araba…)">AI tespit</button>
+        <button class="btn sm tg" id="tgMotion" title="Hareket eden her şeyi bul">Hareket</button>
+        <button class="btn sm tg" id="tgFollow" title="Kilitli hedefi takip et (kolda X)">Takip et</button>
+        <button class="btn sm tg on" id="tgBoxes" title="Kutuları ekranda göster/gizle">Kutular</button>
+        <a class="btn sm" href="/snapshot.jpg" target="_blank">Fotoğraf</a>
+        <button class="btn sm" id="fsBtn">Tam ekran</button>
+      </div>
+    </div>
+    <div class="video" id="video">
+      <img id="stream" alt="">
+      <canvas id="overlay"></canvas>
+      <div class="novideo" id="novideo">Kamera bekleniyor…</div>
+      <div class="hud" id="hud"></div>
+      <div class="hud tr" id="hudT"></div>
+      <button class="estop fsstop" id="fsStop">DUR</button>
+    </div>
+    <div class="dets" id="dets"></div>
+    <div class="hint">Bir kutuya tıkla → hedefi kilitle · boş yere tıkla → kilidi bırak · <span class="mv">▲ hareketli</span> hedefler kalın çizilir</div>
+  </section>
+
+  <!-- SÜRÜŞ / GAZ -->
+  <section class="card drive">
+    <div class="card-h"><h2>Gaz &amp; Sürüş</h2><span class="tag" id="simTag"></span></div>
+    <div class="gauges">
+      <div class="gauge"><div class="g-l">SOL MOTOR</div>
+        <div class="bar"><div class="zero"></div><div class="tgt" id="gLt"></div><div class="fill" id="gL"></div></div>
+        <div class="g-v"><b id="vL">0</b>%<small id="pwmL">PWM 0</small></div></div>
+      <div class="center-info">
+        <div class="big" id="srcBig">—</div><div class="lbl">kontrol kaynağı</div>
+        <div class="big" id="limBig">60%</div><div class="lbl">hız sınırı</div>
+        <div class="big" id="modeBig">ARCADE</div><div class="lbl">mod</div>
+      </div>
+      <div class="gauge"><div class="g-l">SAĞ MOTOR</div>
+        <div class="bar"><div class="zero"></div><div class="tgt" id="gRt"></div><div class="fill" id="gR"></div></div>
+        <div class="g-v"><b id="vR">0</b>%<small id="pwmR">PWM 0</small></div></div>
+    </div>
+    <div class="row">
+      <label>Hız sınırı <input type="range" id="lim" min="0.1" max="1" step="0.05"></label>
+      <div class="seg" id="modeSeg">
+        <button data-m="arcade">Arcade</button><button data-m="tank">Tank</button><button data-m="trigger">Tetik</button>
+      </div>
+    </div>
+    <div class="ardline" id="ardLine"></div>
+    <div class="ardline" id="encLine"></div>
+    <div class="ardline" id="imuLine"></div>
+    <div class="ardline"><button class="btn sm tg" id="tgHold" title="Düz komutta IMU ile yönü koru (kaygan zemin)">Yön tutma</button>
+      <button class="btn sm" id="odomReset" title="Enkoder yolunu ve IMU yönünü sıfırla">Odometri sıfırla</button>
+      <button class="btn sm" id="imuWin" title="IMU'yu 3 boyutlu, ayrı pencerede göster">IMU 3B ↗</button></div>
+  </section>
+
+  <!-- KOL GÖSTERGESİ -->
+  <section class="card pad">
+    <div class="card-h"><h2>Oyun Kolu</h2><span class="tag" id="padName">bağlı değil</span></div>
+    <div class="sticks">
+      <div class="stick"><div class="trig"><div id="tLT"></div><span>LT</span></div>
+        <div class="ring"><div class="knob" id="kL"></div></div><div class="sv" id="svL">0 / 0</div></div>
+      <div class="btns" id="btns"></div>
+      <div class="stick"><div class="trig"><div id="tRT"></div><span>RT</span></div>
+        <div class="ring"><div class="knob" id="kR"></div></div><div class="sv" id="svR">0 / 0</div></div>
+    </div>
+    <details><summary>Ham eksenler (eşleme ayarı için)</summary><pre id="raw">—</pre></details>
+    <div class="hint">A basılı: sürüş izni · B: E-STOP · Y / START: kilidi aç · SELECT: mod · LB: yavaş · RB: turbo · D-pad ↑↓: hız sınırı · X: hedef takip</div>
+  </section>
+
+  <!-- WEB JOYSTICK -->
+  <section class="card vjoy">
+    <div class="card-h"><h2>Web ile Sür</h2><span class="tag">dokun-sürükle · WASD / oklar · Boşluk = DUR</span></div>
+    <div class="vpad" id="vpad"><div class="vknob" id="vknob"></div><div class="cross"></div></div>
+  </section>
+
+  <!-- LIDAR -->
+  <section class="card lidar">
+    <div class="card-h"><h2>LiDAR</h2>
+      <div class="seg" id="lidSeg"><button data-v="scan" class="on">Canlı tarama</button><button data-v="map">SLAM haritası</button><button data-v="odom" title="Yalnızca enkoder + IMU konumuyla çizilen harita">Enkoder haritası</button></div>
+    </div>
+    <div class="lidwrap"><canvas id="lid" width="600" height="600"></canvas><div class="lidinfo" id="lidInfo"></div></div>
+    <div class="row">
+      <label>Yakınlaştır <input type="range" id="zoom" min="1" max="12" step="0.5" value="4"></label>
+      <button class="btn sm" id="mapPause">Duraklat</button>
+      <button class="btn sm" id="mapReset">Sıfırla</button>
+      <input id="mapName" placeholder="harita adı" maxlength="40">
+      <button class="btn sm pri" id="mapSave">Kaydet</button>
+    </div>
+    <details id="mapsBox"><summary>Kayıtlı haritalar</summary><ul id="maps"></ul></details>
+  </section>
+
+  <!-- ENKODER (CANLI) -->
+  <section class="card enc">
+    <div class="card-h"><h2>Enkoder — canlı</h2><span class="tag" id="encTag">—</span></div>
+    <canvas id="encCh"></canvas>
+    <div class="kv">
+      <span></span><span style="text-align:right">sol</span><span style="text-align:right">sağ</span>
+      <span>toplam sayım</span><b id="ecL">—</b><b id="ecR">—</b>
+      <span>sayım / sn</span><b id="epL">—</b><b id="epR">—</b>
+      <span>hız (m/s)</span><b id="evL">—</b><b id="evR">—</b>
+      <span>Mega PWM</span><b id="emL">—</b><b id="emR">—</b>
+    </div>
+    <div class="kv" style="grid-template-columns:auto 1fr">
+      <span>sol−sağ farkı</span><b id="eDiff">—</b>
+      <span>yol · yön</span><b id="eDist">—</b>
+      <span>LiDAR yönü</span><b id="eLid">—</b>
+    </div>
+    <div class="raw" id="encRaw">Mega'dan gelen ham enkoder satırları burada akar</div>
+    <div class="note hidden" id="encNote"></div>
+    <div class="row" style="margin-top:8px">
+      <button class="btn sm hidden" id="megaFlash" title="Mega'ya enkoderli v3 kodunu yükle (avrdude)">Mega'yı güncelle (v3)</button>
+      <button class="btn sm" id="lidRecheck" title="LiDAR açı yönünü IMU ile yeniden ölç">LiDAR yön testi</button>
+    </div>
+
+    <details id="calBox" class="cal">
+      <summary>Enkoder kalibrasyonu (sihirbaz)</summary>
+      <p class="mut">Sırayla yap. Her adımda <b>Başlat</b> → aracı söylendiği gibi sür → <b>Bitir</b>. Sonuç aşağıdaki kutulara dolar; <b>Kaydet ve uygula</b> ile Pi'ye yazılır (PC'den kod gönderince silinmez).</p>
+      <div class="calstep" data-step="turns">
+        <h4>1 · Tur sayma <small>tekerler havada</small></h4>
+        <p>Tekere tebeşirle işaret koy. Başlat'a bas, aracı <b>yavaşça İLERİ</b> sür, iki teker de tam
+          <input type="number" id="calTurns" value="10" min="1" step="1" style="width:60px"> tur dönünce dur ve Bitir'e bas.</p>
+        <button class="btn sm pri calgo">Başlat</button> <button class="btn sm calend" disabled>Bitir</button>
+      </div>
+      <div class="calstep" data-step="distance">
+        <h4>2 · Bilinen mesafe <small>araç yerde — en önemli adım</small></h4>
+        <p>Şerit metreyle mesafe işaretle. Teker çapı <input type="number" id="calDiam" step="0.001" style="width:80px"> m.
+          Başlat → <b>düz ileri</b> sür → Bitir. Gerçek mesafe <input type="number" id="calDist" value="5" step="0.01" style="width:70px"> m.</p>
+        <button class="btn sm pri calgo">Başlat</button> <button class="btn sm calend" disabled>Bitir</button>
+      </div>
+      <div class="calstep" data-step="spin">
+        <h4>3 · Yerinde dönüş <small>araç yerde</small></h4>
+        <p>Başlat → aracı yerinde <b>1–2 tur</b> döndür → Bitir. Açı IMU'dan ölçülür
+          (IMU yoksa tur sayısı: <input type="number" id="calSpin" value="0" step="0.25" style="width:60px">, sola +).</p>
+        <button class="btn sm pri calgo">Başlat</button> <button class="btn sm calend" disabled>Bitir</button>
+      </div>
+      <div class="callive" id="calLive">—</div>
+      <div class="calres" id="calRes"></div>
+      <div class="calform">
+        <label>sayım/tur sol <input id="cvCL" type="number" step="0.1"></label>
+        <label>sayım/tur sağ <input id="cvCR" type="number" step="0.1"></label>
+        <label>teker çapı (m) <input id="cvD" type="number" step="0.001"></label>
+        <label>teker açıklığı (m) <input id="cvT" type="number" step="0.001"></label>
+        <label><input id="cvIL" type="checkbox"> sol ters</label>
+        <label><input id="cvIR" type="checkbox"> sağ ters</label>
+      </div>
+      <button class="btn sm pri" id="calSave">Kaydet ve uygula</button> <button class="btn sm" id="calCancel">İptal</button>
+    </details>
+  </section>
+
+  <!-- OLAYLAR -->
+  <section class="card log">
+    <div class="card-h"><h2>Olaylar &amp; Sistem</h2></div>
+    <div class="sys" id="sys"></div>
+    <ul id="events"></ul>
+  </section>
+</main>
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="mbox"><p id="mText"></p>
+    <div class="mrow"><button class="btn" id="mCancel">Vazgeç</button><button class="btn pri" id="mOk">Evet</button></div>
+    <small>Boşluk tuşu her zaman DURDURUR ve bu pencereyi kapatır.</small></div>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

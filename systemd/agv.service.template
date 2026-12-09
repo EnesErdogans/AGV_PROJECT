@@ -1,0 +1,25 @@
+[Unit]
+Description=Büyük AGV (kol + Arduino Mega/BTS7960 + web arayüz, isteğe bağlı kamera/LiDAR)
+After=network.target
+Wants=network.target
+# çökme döngüsünde bile yeniden denemeyi bırakma
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=__USER__
+Group=__USER__
+SupplementaryGroups=input dialout video render i2c
+WorkingDirectory=__DIR__
+# ROS 2 kuruluysa ortamını yükle (köprü /scan, /odom, /imu/data yayınlar). Kurulu değilse doğrudan başlar.
+ExecStart=/bin/bash -c 'for f in /opt/ros/*/setup.bash; do [ -f "$$f" ] && . "$$f" && break; done; exec /usr/bin/python3 -m rover --config "__DIR__/config.yaml"'
+EnvironmentFile=-/etc/default/agv
+Restart=always
+RestartSec=2
+Environment=PYTHONUNBUFFERED=1
+# kapanırken Arduino'ya "dur" gönderilmesi için zaman tanı
+TimeoutStopSec=5
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

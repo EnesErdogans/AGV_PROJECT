@@ -1,0 +1,3 @@
+BreezySLAM (Simon D. Levy) — LGPL-3.0, bkz. LICENSE.md.
+Kaynak: https://github.com/simondlevy/BreezySLAM (python/ ve c/ klasörleri, değiştirilmeden).
+install.sh bunu Pi üzerinde derler; internet gerekmez.

@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.so
+*.tmp
+# Pi'de oluşan kayıtlı haritalar ve kişisel ayarlar repoya girmez
+maps/
+*.pgm
+!docs/**/*.pgm

@@ -1,0 +1,146 @@
+# =============================================================
+#  BÜYÜK AGV — Raspberry Pi 4B ayar dosyası
+#  (Arduino Mega + 2×BTS7960, kol Pi'ye bağlı; ESP32 yok)
+#  Değiştirdikten sonra:  sudo systemctl restart agv
+# =============================================================
+
+web:
+  host: 0.0.0.0          # tüm ağ arayüzlerinden erişim
+  port: 8080             # tarayıcıda: http://<pi-ip>:8080  ya da http://agv.local:8080
+  state_rate_hz: 15      # arayüze durum gönderme hızı
+
+control:
+  auto_arm: true          # açılır açılmaz sürüşe hazır (E-STOP kapalı başlar). Yine de A basılı + çubuk nötr şartı var
+  deadman_button: A       # V5'teki gibi: kolla sürerken A basılı değilse araç DURUR. "" = kapalı
+  mode: arcade            # arcade | tank | trigger
+  speed_limit: 0.40       # 0..1 normal hız sınırı (D-pad ↑/↓ ile ±0.1). 0.40 ≈ PWM 130
+  turbo_limit: 0.80       # RB basılıyken (1.00 = PWM 255; ilk testlerden sonra artır)
+  slow_limit: 0.25        # LB basılıyken
+  deadzone: 0.08          # çubuk ölü bölgesi
+  expo: 1.6               # 1 = doğrusal, >1 = merkezde daha hassas
+  steer_gain: 0.85        # arcade/trigger modunda dönüş gücü
+  accel_per_s: 1.5        # hızlanma rampası (birim/sn, 1 = tam gaz). Büyük/ağır araç için yumuşak
+  decel_per_s: 4.0        # yavaşlama rampası (daha hızlı durur)
+  loop_hz: 50             # kontrol döngüsü
+  web_timeout_s: 0.5      # web’den komut gelmezse bu süre sonunda dur
+  # --- Hedef takip modu (kolda X ya da arayüzde "Takip et") ---
+  follow_turn_gain: 1.6         # hedef sapmasına göre dönüş gücü
+  follow_max_turn: 0.5          # en fazla dönüş (0..1)
+  follow_deadband: 0.06         # hedef ortaya bu kadar yakınsa dönme
+  follow_forward: 0.0           # 0 = yalnızca dön. >0 (ör. 0.3) = hedefe yavaşça yaklaş
+  follow_target_height: 0.5     # hedef kutusu görüntünün bu oranı kadar büyüyünce dur
+  # --- Yön tutma (IMU jiroskobu) — kaygan zeminde düz gitme ---
+  heading_hold: true            # düz komutta (direksiyon ≈ 0) yönü kilitle ve sapmayı düzelt. Arayüzden aç/kapa
+  heading_kp: 0.03              # 1° sapmada eklenen direksiyon (0.03 → 5° sapmada %15)
+  heading_ki: 0.01              # kalıcı küçük sapmayı sıfırlar (motorlar farklıysa). 0 = kapalı
+  heading_kd: 0.004             # dönüş hızına göre sönümleme (salınım yapıyorsa artır, kp'yi azalt)
+  heading_max_corr: 0.25        # en fazla düzeltme (0..1)
+  heading_release: 0.03         # direksiyon bundan büyükse kilit bırakılır (sürücü dönüyor)
+  heading_min_throttle: 0.05    # gaz bundan küçükse düzeltme yok
+  gamepad_frozen_timeout_s: 0   # >0 ise: kol değeri bu kadar sn hiç değişmezse dur (alıcı menzil dışı kalıp son değeri tutuyorsa). 0 = kapalı
+
+motors:
+  min_pwm: 30             # motorun kıpırdamaya başladığı PWM (BTS7960 + yükte genelde 25-50)
+  max_pwm: 255
+  invert_left: false      # sol motor ters dönüyorsa true yap (Mega'yı yeniden yüklemek gerekmez)
+  invert_right: false
+  swap_sides: false       # sol/sağ motor karışıksa true
+  # Düz gitme ayarı (enkodersiz geçici çözüm). Araç düz komutta:
+  #   SOLA çekiyorsa → sağ motor güçlü → trim'i ARTIR (ör. 0.05 = sağı %5 kıs)
+  #   SAĞA çekiyorsa → sol motor güçlü → trim'i AZALT (ör. -0.05 = solu %5 kıs)
+  # 0.02'lik adımlarla dene. Kaygan zemindeki patinajı bu DÜZELTMEZ (bkz. README §7).
+  trim: 0.0
+
+# Teker enkoderleri (Mega v3: Enkoder 1 A→D2 B→D4, Enkoder 2 A→D3 B→D24)
+encoder:
+  enabled: true
+  counts_per_rev: 0       # TEKERİN bir tam turunda Mega'nın saydığı sayı. 0 = henüz kalibre edilmedi
+                          # (yalnızca ham sayım ve sayım/sn görünür). Kalibrasyon: README §7.2
+  wheel_diameter_m: 0.0   # teker çapı (metre), ör. 0.20
+  track_width_m: 0.0      # iki teker arası mesafe, teker ortasından teker ortasına (metre)
+  invert_left: false      # tekeri İLERİ çevirince sayım azalıyorsa true
+  invert_right: false
+  speed_filter: 0.5       # hız yumuşatma 0..1 (1 = filtre yok)
+
+gamepad:
+  device: auto            # auto  ya da /dev/input/by-id/...-event-joystick
+  name_filter: ""         # birden çok giriş aygıtı varsa adında geçen kelime
+  # Eksen eşlemesi. auto: aygıtta ABS_RX varsa Xbox düzeni, yoksa genel (DirectInput) düzeni.
+  layout: auto            # auto | xbox | generic
+  invert_throttle: true   # çoğu kolda ileri itince Y negatif gelir
+
+arduino:
+  port: auto              # auto  ya da /dev/serial/by-id/usb-Arduino...  (önerilen)
+  baud: 115200
+  send_hz: 25             # motor komut gönderme hızı (Mega 400 ms komut gelmezse durur)
+  expect_id: AGV_MEGA     # yalnızca agv_mega.ino yüklü Mega sürülür
+  exclude_ports: []       # otomatik taramada denenmeyecek portlar (LiDAR portu otomatik hariç tutulur)
+
+# Waveshare 10 DOF IMU — Raspberry Pi I2C'ye bağlı (pin 1 3V3, 3 SDA, 5 SCL, 9 GND)
+imu:
+  enabled: true
+  bus: 1                  # /dev/i2c-1
+  addresses: [0x68, 0x69] # ICM20948 / MPU6050-9255 otomatik tanınır
+  yaw_axis: z             # kart yatay ve bileşen yüzü yukarı → z. Dik takıldıysa x / y. Ters takıldıysa -z
+  invert_yaw: false       # araç SOLA dönerken arayüzdeki yön açısı AZALIYORSA true yap
+  rate_hz: 100
+  calib_s: 2.0            # açılışta araç dururken jiro sıfırı ölçme süresi
+
+# Kamera ve LiDAR isteğe bağlı: takılı değilse program bunları atlar, sürüş etkilenmez.
+camera:
+  enabled: true
+  backend: auto           # auto | imx500 | picamera2 | opencv | none
+  width: 640
+  height: 480
+  fps: 20
+  jpeg_quality: 80
+  model: /usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk
+  threshold: 0.55
+  max_detections: 10
+  detect: true            # AI nesne tespiti açık başlasın mı (arayüzden aç/kapa)
+  motion: true            # hareket algılama açık başlasın mı (arayüzden aç/kapa)
+  motion_sensitivity: 0.5 # 0..1, yüksek = küçük hareketleri de yakalar
+  moving_speed: 0.06      # hedef "hareketli" sayılma hızı (görüntü genişliği/sn)
+  track_timeout_s: 1.0    # görünmeyen hedef bu süre sonra silinir
+  hflip: false            # kamera ters takılıysa hflip+vflip: true (kutular otomatik doğru yerde kalır)
+  vflip: false
+
+lidar:
+  enabled: true
+  type: rplidar           # rplidar (A1/A2/C1) | ld06 (LD06/LD19) | none
+  port: auto              # auto: /dev/serial/by-id içinde CP210x/Silicon Labs aranır
+  baud: 115200            # A1/A2: 115200, A3/S1: 256000, C1: 460800, LD06/LD19: 230400
+  max_range_m: 8.0
+  mount_offset_deg: 0     # LiDAR’ın 0° yönü aracın önüne bakmıyorsa düzelt (ör. 180)
+  reverse: auto           # açı yönü. auto: araç dönerken IMU ile kendisi ölçer ve düzeltir (önerilen)
+                          # true: ters takılı / ters yönlü LiDAR · false: normal (saat yönü)
+  deskew: true            # araç dönerken taramadaki bozulmayı IMU dönüş hızıyla düzelt
+  scan_rate_hz: 5         # arayüze tarama gönderme hızı
+
+map:
+  size_px: 400            # harita kare boyutu (piksel)
+  size_m: 16              # haritanın kapsadığı alan (metre)
+  save_dir: ~/rover_maps
+  slam: auto              # auto: BreezySLAM kuruluysa SLAM (install.sh kurar), değilse yalnızca anlık noktalar | off
+  slam_odometry: auto     # auto: enkoder kalibre edildiyse yol + IMU yönü SLAM'e ön tahmin olarak verilir | off
+                          # Çok kaygan zeminde enkoder yolu yanıltıyorsa off yap (SLAM yalnızca taramalara güvenir)
+  no_return: skip         # dönüş gelmeyen ışın: skip = bilinmiyor (önerilen) · free = o yön boş (cam/siyah yüzeyi silebilir)
+  hole_width_mm: 400
+  map_quality: 50
+
+# ROS 2 köprüsü (Ubuntu + ROS 2 Humble/Jazzy). Program /scan, /odom, TF, /imu/data yayınlar.
+# Harita: ros2 launch ~/agv-pi/ros/agv_slam.launch.py   (slam_toolbox) — RViz'de izle
+ros:
+  enabled: true           # ROS kurulu değilse kendiliğinden devre dışı kalır
+  node_name: agv
+  odom_frame: odom
+  base_frame: base_link
+  laser_frame: laser
+  imu_frame: imu_link
+  publish_odom_tf: true   # odom → base_link TF'i (robot_localization kullanırsan false yap)
+  odom_rate_hz: 30
+  imu_rate_hz: 50
+  allow_cmd_vel: false    # true: /cmd_vel (Nav2, teleop) aracı sürebilir. Kol her zaman önceliklidir,
+                          # web sayfası açık ya da kol son 30 sn'de oynatılmış olmalı, 0,5 sn komut gelmezse durur
+  max_linear_mps: 0.5     # cmd_vel 0,5 m/s → tam gaz (hız sınırı yine uygulanır)
+  max_angular_rps: 1.0

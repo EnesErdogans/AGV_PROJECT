@@ -1,0 +1,65 @@
+<?xml version="1.0"?>
+<!--
+  AGV robot modeli (RViz'de görünen gövde + sensör konumları).
+  ÖLÇÜLERİ KENDİ ARACINA GÖRE DÜZELT (metre). Önemli olanlar:
+    base_link   = iki teker aksının ortası, zemin seviyesi (dönme merkezi)
+    laser       = LiDAR'ın dönen kafasının merkezi
+    imu_link    = IMU kartının merkezi
+  Tekerler "fixed": teker açısı yayınlanmıyor, model yine de hatasız görünür.
+-->
+<robot name="agv">
+  <material name="govde"><color rgba="0.20 0.35 0.65 1"/></material>
+  <material name="siyah"><color rgba="0.08 0.08 0.08 1"/></material>
+  <material name="turuncu"><color rgba="0.95 0.55 0.10 1"/></material>
+
+  <link name="base_link"/>
+
+  <link name="chassis">
+    <visual><geometry><box size="0.80 0.60 0.25"/></geometry><material name="govde"/></visual>
+    <collision><geometry><box size="0.80 0.60 0.25"/></geometry></collision>
+  </link>
+  <joint name="base_to_chassis" type="fixed">
+    <parent link="base_link"/><child link="chassis"/>
+    <origin xyz="0 0 0.205" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ön yönü gösteren ok (turuncu) -->
+  <link name="front_marker">
+    <visual><geometry><box size="0.12 0.06 0.02"/></geometry><material name="turuncu"/></visual>
+  </link>
+  <joint name="chassis_to_front" type="fixed">
+    <parent link="chassis"/><child link="front_marker"/>
+    <origin xyz="0.34 0 0.135" rpy="0 0 0"/>
+  </joint>
+
+  <link name="left_wheel">
+    <visual><origin rpy="1.5708 0 0"/><geometry><cylinder radius="0.10" length="0.05"/></geometry><material name="siyah"/></visual>
+  </link>
+  <joint name="left_wheel_joint" type="fixed">
+    <parent link="base_link"/><child link="left_wheel"/>
+    <origin xyz="0 0.33 0.10" rpy="0 0 0"/>
+  </joint>
+  <link name="right_wheel">
+    <visual><origin rpy="1.5708 0 0"/><geometry><cylinder radius="0.10" length="0.05"/></geometry><material name="siyah"/></visual>
+  </link>
+  <joint name="right_wheel_joint" type="fixed">
+    <parent link="base_link"/><child link="right_wheel"/>
+    <origin xyz="0 -0.33 0.10" rpy="0 0 0"/>
+  </joint>
+
+  <link name="laser">
+    <visual><geometry><cylinder radius="0.035" length="0.04"/></geometry><material name="siyah"/></visual>
+  </link>
+  <joint name="base_to_laser" type="fixed">
+    <parent link="base_link"/><child link="laser"/>
+    <origin xyz="0 0 0.38" rpy="0 0 0"/>  <!-- LiDAR ön yönü ileri bakıyorsa rpy 0. 180° ters takılıysa: config.yaml mount_offset_deg: 180 -->
+  </joint>
+
+  <link name="imu_link">
+    <visual><geometry><box size="0.04 0.03 0.005"/></geometry><material name="turuncu"/></visual>
+  </link>
+  <joint name="base_to_imu" type="fixed">
+    <parent link="base_link"/><child link="imu_link"/>
+    <origin xyz="0 0 0.33" rpy="0 0 0"/>
+  </joint>
+</robot>
