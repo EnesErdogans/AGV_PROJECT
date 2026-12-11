@@ -122,6 +122,8 @@ class DriveController:
         # Yön tutma (IMU): app.py her adımda imu_yaw (derece, + = sola) ve imu_gz (°/sn) doldurur.
         self.heading_hold = bool(cfg.get("heading_hold", True))
         self.ros_cmd = None           # ROS /cmd_vel: (x, y, zaman) — ros_bridge doldurur
+        self.nav_cmd = None           # otonom sürüş: (gaz, direksiyon, zaman) — nav.Navigator doldurur
+        self.nav_cancel = False       # elle müdahale geldi → app.py otonom sürüşü durdurur
         self.imu_yaw = None           # None = IMU yok / hazır değil → yön tutma devre dışı
         self.imu_gz = 0.0
         self.hold_target = None       # kilitlenen yön (derece)
@@ -268,7 +270,9 @@ class DriveController:
         dm = str(self.cfg.get("deadman_button", "") or "").strip()
         deadman_ok = (not dm or dm.lower() == "none") or bool(b.get(dm))
 
-        # öncelik: hareket ettirilen kol > web > dur
+        nav_fresh = self.nav_cmd is not None and now - self.nav_cmd[2] < 0.5
+        self.nav_cancel = nav_fresh and (gp_active or web_active)   # elle sürüş otonomu iptal eder
+        # öncelik: hareket ettirilen kol > web > otonom > ROS > takip > dur
         if gp_active:
             self.source, tgt = "kol", self._from_gamepad()
             if not deadman_ok:
@@ -276,6 +280,9 @@ class DriveController:
                 self.warn = f"Sürmek için kolda {dm} düğmesini basılı tut"
         elif web_active:
             self.source, tgt = "web", self._from_web()
+        elif nav_fresh:
+            thr, steer, _ = self.nav_cmd
+            self.source, tgt = "otonom", mix_arcade(clamp(thr), clamp(steer), 1.0)
         elif self.ros_cmd is not None and now - self.ros_cmd[2] < float(self.cfg.get("ros_timeout_s", 0.5)):
             # ROS (Nav2 / teleop) — takip modundaki gibi yalnızca biri izlerken
             if self.supervised:
@@ -305,18 +312,25 @@ class DriveController:
             else:
                 self.need_neutral = False
 
-        lim = self.limit_now
+        lim = 1.0 if self.source == "otonom" else self.limit_now   # otonom hızını kendi ayarı belirler
         tgt = (clamp(tgt[0]) * lim, clamp(tgt[1]) * lim)
         if self.estop:
             tgt = (0.0, 0.0)
         self.target = tgt
 
-        acc, dec = self.cfg.get("accel_per_s", 2.5), self.cfg.get("decel_per_s", 6.0)
+        # Rampa ayrı ayrı: ileri/geri hız (kalkış/fren) ve dönüş hızı (dönüşe giriş/çıkış).
+        # Ağır araçta dönüşü yumuşak, durmayı hızlı yapmak için ikisi bağımsız ayarlanır.
+        c = self.cfg
+        acc, dec = num(c.get("accel_per_s", 2.5), 2.5), num(c.get("decel_per_s", 6.0), 6.0)
+        tacc, tdec = num(c.get("turn_accel_per_s", acc), acc), num(c.get("turn_decel_per_s", dec), dec)
         if self.estop:
             self.out = (0.0, 0.0)
         else:
-            self.out = (slew(self.out[0], tgt[0], acc, dec, dt),
-                        slew(self.out[1], tgt[1], acc, dec, dt))
+            vt, wt = (tgt[0] + tgt[1]) / 2.0, (tgt[0] - tgt[1]) / 2.0
+            vo, wo = (self.out[0] + self.out[1]) / 2.0, (self.out[0] - self.out[1]) / 2.0
+            vo = slew(vo, vt, acc, dec, dt)
+            wo = slew(wo, wt, tacc, tdec, dt)
+            self.out = (clamp(vo + wo), clamp(vo - wo))
 
         l, r = self.out
         m = self.mcfg

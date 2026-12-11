@@ -110,6 +110,10 @@ class Mapper(threading.Thread):
         self.updates = 0
         self.map_version = 0
         self.odom_used = False
+        self.localize = False                  # True: kayıtlı harita yüklendi → harita DONDURULUR, yalnızca konum bulunur
+        self.loaded_name = None
+        self.points: dict[str, list[float]] = {}   # adlandırılmış noktalar (A, B, istasyonlar…) metre, harita koordinatı
+        self.pose_seq = 0                      # her SLAM konum güncellemesinde artar (navigasyon için)
         self._reset_state()
 
     def _reset_state(self):
@@ -144,8 +148,97 @@ class Mapper(threading.Thread):
         self._new.set()
 
     def reset(self):
+        self.localize = False
+        self.loaded_name = None
+        self.points = {}
         self._reset_state()
         log.info("Harita sıfırlandı")
+
+    # ---- kayıtlı haritada çalışma (lokalizasyon) ---------------------
+    def _safe(self, name: str) -> str:
+        return "".join(ch for ch in str(name) if ch.isalnum() or ch in "-_")
+
+    def load(self, name: str, pose: tuple[float, float, float] | None = None) -> dict:
+        """Kayıtlı haritayı yükle ve DONDUR: SLAM artık haritayı değiştirmez, yalnızca aracın
+        bu haritadaki konumunu bulur (fabrika rotaları için). pose verilmezse araç haritanın
+        başlangıç noktasında (haritalamaya başlanan yer) ve başlangıç yönünde kabul edilir."""
+        if not self.use_slam:
+            raise RuntimeError("SLAM yok (BreezySLAM kurulu değil) — harita yüklenemez")
+        safe = self._safe(name)
+        base = os.path.join(self.save_dir, safe)
+        with open(base + ".pgm", "rb") as f:
+            raw = f.read()
+        parts = raw.split(b"\n", 3)
+        if parts[0].strip() != b"P5":
+            raise ValueError("PGM değil")
+        w, h = (int(v) for v in parts[1].split())
+        data = parts[3]
+        if w != self.size or h != self.size or len(data) < w * h:
+            raise ValueError(f"harita boyutu {w}×{h}, ayardaki {self.size}×{self.size} ile aynı olmalı")
+        meta = {}
+        if os.path.exists(base + ".json"):
+            try:
+                with open(base + ".json", encoding="utf-8") as f:
+                    meta = json.load(f)
+            except Exception:
+                meta = {}
+        if abs(float(meta.get("size_m", self.meters)) - self.meters) > 1e-6:
+            raise ValueError(f"harita {meta.get('size_m')} m, ayardaki {self.meters} m ile aynı olmalı")
+        screen = np.frombuffer(data[:w * h], dtype=np.uint8).reshape(h, w)
+        self._reset_state()
+        with self.lock:
+            self.slam.setmap(bytearray(screen[::-1].tobytes()))     # ekran → BreezySLAM (y yukarı)
+            self.mapbytes = screen.tobytes()
+        self.localize = True
+        self.loaded_name = safe
+        self.points = {k: [float(v[0]), float(v[1])] for k, v in (meta.get("points") or {}).items()}
+        self.set_pose(*(pose or (0.0, 0.0, 0.0)))
+        log.info("Harita yüklendi (lokalizasyon): %s", safe)
+        return {"name": safe, "points": self.points}
+
+    def set_pose(self, x_m: float, y_m: float, th_deg: float):
+        """Aracın haritadaki konumunu elle ver (RViz'deki '2D Pose Estimate' gibi)."""
+        if not self.use_slam:
+            return
+        half = self.meters / 2
+        with self.lock:
+            p = self.slam.position
+            p.x_mm, p.y_mm, p.theta_degrees = (x_m + half) * 1000.0, (y_m + half) * 1000.0, float(th_deg)
+            self.slam.position = p
+        self.pose = (x_m, y_m, float(th_deg))
+        self.pose_px = ((x_m + half) * self.res, self.size - (y_m + half) * self.res, -float(th_deg))
+        self.trail = []
+        self.pose_seq += 1
+        self._odom_last = None
+
+    def set_point(self, name: str, x_m: float | None, y_m: float | None = None):
+        """Adlandırılmış nokta kaydet/sil. Yüklü haritaya bağlıysa onun .json dosyasına da yazılır."""
+        key = self._safe(name)[:20] or "N"
+        if x_m is None:
+            self.points.pop(key, None)
+        else:
+            self.points[key] = [round(float(x_m), 3), round(float(y_m), 3)]
+        if self.loaded_name:
+            p = os.path.join(self.save_dir, self.loaded_name + ".json")
+            try:
+                meta = {}
+                if os.path.exists(p):
+                    with open(p, encoding="utf-8") as f:
+                        meta = json.load(f)
+                meta["points"] = self.points
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(meta, f)
+            except Exception as e:
+                log.warning("Nokta kaydedilemedi: %s", e)
+        return key
+
+    def m_to_px(self, x_m: float, y_m: float) -> tuple[float, float]:
+        half = self.meters / 2
+        return (x_m + half) * self.res, self.size - (y_m + half) * self.res
+
+    def px_to_m(self, px: float, py: float) -> tuple[float, float]:
+        half = self.meters / 2
+        return px / self.res - half, (self.size - py) / self.res - half
 
     def set_paused(self, p: bool):
         self.paused = p
@@ -227,7 +320,7 @@ class Mapper(threading.Thread):
             pc = step if (self.slam_odom and step is not None) else None
             self.odom_used = pc is not None
             with self.lock:
-                self.slam.update(bins, pose_change=pc)
+                self.slam.update(bins, pose_change=pc, should_update_map=not self.localize)
                 x_mm, y_mm, th = self.slam.getpos()
                 self.slam.getmap(self._raw)
                 # BreezySLAM satırları y yukarı doğru artar → ekran için dikey çevir
@@ -236,6 +329,7 @@ class Mapper(threading.Thread):
             half = self.meters / 2
             self.pose = (x_mm / 1000 - half, y_mm / 1000 - half, th)
             self.pose_px = (x_mm / 1000 * self.res, self.size - y_mm / 1000 * self.res, -th)
+            self.pose_seq += 1
             if not self.trail or math.dist(self.trail[-1], self.pose_px[:2]) > 1.5:
                 self.trail.append((round(self.pose_px[0], 1), round(self.pose_px[1], 1)))
                 self.trail = self.trail[-2000:]
@@ -280,8 +374,11 @@ class Mapper(threading.Thread):
         with open(base + ".json", "w") as f:
             json.dump({"size_px": self.size, "size_m": self.meters, "mode": self.mode,
                        "pose": self.pose, "trail": self.trail[-500:], "odom_trail": self.odom_trail[-500:],
+                       "points": self.points,
                        "saved": time.strftime("%Y-%m-%d %H:%M:%S")}, f)
         log.info("Harita kaydedildi: %s.pgm", base)
+        if self.localize:
+            self.loaded_name = safe
         return safe
 
     def list_saved(self) -> list[dict]:
@@ -313,4 +410,6 @@ class Mapper(threading.Thread):
                 "pose_px": [round(v, 1) for v in self.pose_px],
                 "odom_px": [round(v, 1) for v in self.odom_px],
                 "odom_pose": None if self.odom_pose is None else [round(v, 3) for v in self.odom_pose],
-                "version": self.map_version}
+                "version": self.map_version,
+                "localize": self.localize, "loaded": self.loaded_name, "points": self.points,
+                "res": self.res}

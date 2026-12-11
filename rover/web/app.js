@@ -26,10 +26,16 @@ function connect() {
     const m = JSON.parse(e.data);
     if (m.type === "state") {
       S = m; if (lidView !== "scan") lidDirty = true;
-      if (!rq) rq = requestAnimationFrame(() => { rq = 0; if (S) render(); });   // çizimleri birleştir
+      if (!rq) rq = requestAnimationFrame(() => { rq = 0; if (S) { render(); navRender(); tunePush(); } });   // çizimleri birleştir
     }
     else if (m.type === "scan") { scan = m.pts; trail = m.trail || []; otrail = m.otrail || []; lidDirty = true; }
-    else if (m.type === "hello") { CFG = m.config; }
+    else if (m.type === "hello") { CFG = m.config; tuneBuild(); }
+    else if (m.type === "map_loaded") {
+      if (m.ok) { toast(`Harita yüklendi: ${m.name}. Araç başka yerdeyse 'Konumu ayarla'.`); setLidView("map"); }
+      else toast("Harita yüklenemedi: " + m.error);
+      loadMaps();
+    }
+    else if (m.type === "tune") { tuneSet(m.values); $("tpSt").textContent = m.saved ? "✔ Pi'ye kaydedildi" : "varsayılan değerler (kaydet ile kalıcı olur)"; }
     else if (m.type === "saved") { loadMaps(); $("mapsBox").open = true; }
     else if (m.type === "calib") { onCalib(m); }
   };
@@ -296,7 +302,7 @@ function stopDriving() {                 // her şeyi bırak + hemen sıfır gö
 })();
 const KEYMAP = { w: "f", arrowup: "f", s: "b", arrowdown: "b", a: "l", arrowleft: "l", d: "r", arrowright: "r" };
 addEventListener("keydown", (e) => {
-  const typing = e.target.matches("input:not([type=range]):not([type=checkbox]), textarea");
+  const typing = e.target.matches("input:not([type=range]):not([type=checkbox]), textarea") || !!e.target.closest("#tunePanel");
   const k = e.key.toLowerCase();
   // Boşluk her zaman DURDURUR (yazı kutusu hariç; kaydırıcı odaktayken de)
   if (k === " " && !typing) { e.preventDefault(); stopDriving(); send({ type: "estop", on: true }); closeModal(false); return; }
@@ -353,10 +359,12 @@ document.querySelectorAll("button").forEach((b) => b.addEventListener("keydown",
 $("lim").oninput = (e) => send({ type: "speed_limit", value: +e.target.value });
 ["lim", "zoom"].forEach((id) => $(id).addEventListener("change", (e) => e.target.blur()));
 document.querySelectorAll("#modeSeg button").forEach((b) => (b.onclick = () => send({ type: "mode", value: b.dataset.m })));
-document.querySelectorAll("#lidSeg button").forEach((b) => (b.onclick = () => {
-  lidView = b.dataset.v; lidDirty = true;
-  document.querySelectorAll("#lidSeg button").forEach((x) => x.classList.toggle("on", x === b));
-}));
+function setLidView(v) {
+  lidView = v; lidDirty = true;
+  document.querySelectorAll("#lidSeg button").forEach((x) => x.classList.toggle("on", x.dataset.v === v));
+  if (v !== "map") setNavTool(null);
+}
+document.querySelectorAll("#lidSeg button").forEach((b) => (b.onclick = () => setLidView(b.dataset.v)));
 $("mapPause").onclick = () => send({ type: "map_pause", on: !(S && S.map.paused) });
 $("imuWin").onclick = () => window.open("/imu", "agv_imu", "width=960,height=720");
 $("tgHold").onclick = () => send({ type: "heading_hold", on: !(S.drive && S.drive.heading_hold) });
@@ -382,8 +390,12 @@ async function loadMaps() {
     const list = await (await fetch("/api/maps")).json();
     $("maps").innerHTML = list.length ? list.map((m) => { const n = encodeURIComponent(m.name);
       return `<li><span>${esc(m.name)}</span><small>${esc(m.time)} · ${+m.kb} KB</small>
+       <button class="btn sm pri ld" data-load="${esc(m.name)}" title="Haritayı dondur, üzerinde konum bul ve otonom sür">Yükle</button>
        <a class="btn sm" href="/api/maps/${n}.pgm">İndir</a>
        <button class="btn sm" data-del="${esc(m.name)}">Sil</button></li>`; }).join("") : "<li>Henüz kayıt yok</li>";
+    $("maps").querySelectorAll("[data-load]").forEach((b) => (b.onclick = () =>
+      ask(`"${b.dataset.load}" haritası yüklensin mi? Şu anki (kaydedilmemiş) harita silinir; araç bu haritada konumunu bulur.`, "Yükle",
+        () => send({ type: "map_load", name: b.dataset.load }))));
     $("maps").querySelectorAll("[data-del]").forEach((b) => (b.onclick = () =>
       ask(b.dataset.del + " silinsin mi?", "Sil", async () => {
         await fetch("/api/maps/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadMaps();
@@ -557,13 +569,31 @@ function drawLidar() {
   } else if (lidView === "map") {
     if (mapImg) {
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(mapImg, 0, 0, W, W);
       const k = W / mapSize;
+      // yakınlaştırma: kaydırıcı 4 = tüm harita; büyüdükçe aracın çevresi büyür
+      const sc = Math.max(1, +$("zoom").value / 4 * 1.0) ** 1.4;
+      let cx = mapSize / 2, cy = mapSize / 2;
+      if (sc > 1.01 && S) {
+        const half = mapSize / 2 / sc;
+        cx = Math.min(Math.max(S.map.pose_px[0], half), mapSize - half);
+        cy = Math.min(Math.max(S.map.pose_px[1], half), mapSize - half);
+      }
+      mapView = { cx, cy, sc };
+      ctx.save();
+      ctx.translate(W / 2, W / 2); ctx.scale(sc, sc); ctx.translate(-cx * k, -cy * k);
+      ctx.drawImage(mapImg, 0, 0, W, W);
+      const dz = dpr / sc;                  // işaretler yakınlaştırmayla büyümesin
       if (trail.length > 1) {
-        ctx.strokeStyle = "#38bdf8aa"; ctx.lineWidth = 2 * dpr; ctx.beginPath();
+        ctx.strokeStyle = "#38bdf8aa"; ctx.lineWidth = 2 * dz; ctx.beginPath();
         trail.forEach(([x, y], i) => (i ? ctx.lineTo(x * k, y * k) : ctx.moveTo(x * k, y * k))); ctx.stroke();
       }
-      if (S) { const [px, py, th] = S.map.pose_px; robot(ctx, px * k, py * k, (th * Math.PI) / 180, dpr); }
+      if (S) drawNavLayer(ctx, k, dz);
+      if (S) { const [px, py, th] = S.map.pose_px; robot(ctx, px * k, py * k, (th * Math.PI) / 180, dz, S.map.localize ? "#22c55e" : undefined); }
+      if (poseDrag) {
+        const a = Math.atan2(poseDrag.y2 - poseDrag.y1, poseDrag.x2 - poseDrag.x1);
+        robot(ctx, poseDrag.x1 * k, poseDrag.y1 * k, a, dz, "#facc15");
+      }
+      ctx.restore();
       if (S) {
         ctx.fillStyle = S.map.slam ? "#94a3b8" : "#f87171"; ctx.font = `${12 * dpr}px monospace`;
         ctx.fillText(S.map.slam ? `${S.map.mode}${S.map.odom_used ? " + enkoder/IMU" : ""} · ${S.map.updates} tarama` : S.map.mode, 10 * dpr, W - 12 * dpr);
@@ -605,3 +635,160 @@ addEventListener("load", connect);
 fetchMap();
 lidarLoop();
 $("zoom").addEventListener("input", () => (lidDirty = true));
+
+
+// ---------------------------------------------------------------- Otonom sürüş (haritada A → B)
+let navTool = null, poseDrag = null, mapView = { cx: 200, cy: 200, sc: 1 };
+function setNavTool(t) {
+  navTool = navTool === t ? null : t;
+  document.querySelectorAll("#navTool button").forEach((b) => b.classList.toggle("on", b.dataset.t === navTool));
+  $("lid").classList.toggle("tool", !!navTool);
+  if (navTool && lidView !== "map") setLidView("map");
+  if (navTool) toast({ pose: "Haritada aracın olduğu yere tıkla ve baktığı yöne sürükle.",
+    A: "Haritada A noktasına (yükleme yeri) tıkla.", B: "Haritada B noktasına (boşaltma yeri) tıkla.",
+    go: "Gitmek istediğin yere tıkla." }[navTool]);
+}
+document.querySelectorAll("#navTool button").forEach((b) => (b.onclick = () => setNavTool(b.dataset.t)));
+function canvasToMap(e) {
+  const cv = $("lid"), r = cv.getBoundingClientRect(), kc = r.width / mapSize, v = mapView;
+  return { x: v.cx + (e.clientX - r.left - r.width / 2) / (v.sc * kc), y: v.cy + (e.clientY - r.top - r.height / 2) / (v.sc * kc) };
+}
+$("lid").addEventListener("pointerdown", (e) => {
+  if (!navTool || lidView !== "map") return;
+  const p = canvasToMap(e);
+  if (navTool === "pose") { poseDrag = { x1: p.x, y1: p.y, x2: p.x + 1, y2: p.y }; $("lid").setPointerCapture(e.pointerId); lidDirty = true; return; }
+  if (navTool === "A" || navTool === "B") { send({ type: "point_set", name: navTool, px: p.x, py: p.y }); setNavTool(null); return; }
+  if (navTool === "go") {
+    const t = navTool; setNavTool(null);
+    ask("Araç seçtiğin noktaya kendi kendine gidecek. Yol açık ve güvenli mi?", "Git", () => send({ type: "nav_go", px: p.x, py: p.y }));
+  }
+});
+$("lid").addEventListener("pointermove", (e) => { if (poseDrag) { const p = canvasToMap(e); poseDrag.x2 = p.x; poseDrag.y2 = p.y; lidDirty = true; } });
+$("lid").addEventListener("pointerup", () => {
+  if (!poseDrag) return;
+  const d = poseDrag; poseDrag = null;
+  const deg = (Math.atan2(d.y2 - d.y1, d.x2 - d.x1) * 180) / Math.PI;
+  send({ type: "set_pose", px: d.x1, py: d.y1, screen_deg: deg });
+  setNavTool(null); lidDirty = true;
+});
+function goTo(target, shuttle) {
+  if (!S) return;
+  if (S.drive.estop) { toast("Önce E-STOP kilidini aç."); return; }
+  const pts = (S.map && S.map.points) || {};
+  const need = shuttle || [target];
+  const miss = need.filter((n) => !pts[n]);
+  if (miss.length) { toast(`Önce haritada ${miss.join(", ")} noktasını işaretle (${miss.map((n) => n + " koy").join(" / ")}).`); return; }
+  const warn = S.map.localize ? "" : "\n\nUyarı: kayıtlı harita yüklü değil (haritalama sürerken gidilecek).";
+  ask((shuttle ? `Araç ${shuttle.join(" ↔ ")} arasında sürekli gidip gelecek.` : `Araç ${target} noktasına kendi kendine gidecek.`)
+      + " Yol açık ve güvenli mi?" + warn, "Başlat", () => send({ type: "nav_go", target, shuttle }));
+}
+$("navGoA").onclick = () => goTo("A");
+$("navGoB").onclick = () => goTo("B");
+$("navShuttle").onclick = () => goTo("A", ["A", "B"]);
+$("navStop").onclick = () => send({ type: "nav_stop" });
+
+function drawNavLayer(ctx, k, dpr) {
+  const n = S.nav, pts = (S.map && S.map.points) || {};
+  if (n && n.path_px && n.path_px.length > 1) {
+    ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 3 * dpr; ctx.setLineDash([8 * dpr, 6 * dpr]); ctx.beginPath();
+    n.path_px.forEach(([x, y], i) => (i ? ctx.lineTo(x * k, y * k) : ctx.moveTo(x * k, y * k))); ctx.stroke(); ctx.setLineDash([]);
+  }
+  if (n && n.goal && !pts[n.goal.name]) {
+    const [gx, gy] = n.goal.px; ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 2 * dpr;
+    ctx.beginPath(); ctx.arc(gx * k, gy * k, 7 * dpr, 0, Math.PI * 2); ctx.stroke();
+  }
+  for (const [name, xy] of Object.entries(pts)) {
+    const [px, py] = mToPx(xy[0], xy[1]);
+    const col = name === "A" ? "#f59e0b" : name === "B" ? "#a78bfa" : "#e2e8f0";
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(px * k, py * k, 9 * dpr, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#0b0f14"; ctx.font = `800 ${11 * dpr}px system-ui`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(name.slice(0, 2), px * k, py * k + 0.5 * dpr); ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
+  }
+}
+function mToPx(x, y) {
+  const m = S.map, half = m.size_m / 2, res = m.size_px / m.size_m;
+  return [(x + half) * res, m.size_px - (y + half) * res];
+}
+const NAV_TXT = { idle: "beklemede", planning: "yol hesaplanıyor", driving: "gidiyor", rotating: "yerinde dönüyor",
+  blocked: "ENGEL — bekliyor", waiting: "noktada bekliyor", arrived: "vardı", error: "HATA" };
+function navRender() {
+  const n = S.nav, m = S.map;
+  if (!n || !m) return;
+  const mode = $("navMode");
+  mode.textContent = m.localize ? `harita: ${m.loaded} (donduruldu, konum bulunuyor)` : (m.slam ? "haritalama sürüyor (kayıtlı harita yüklü değil)" : "SLAM yok");
+  mode.className = "navmode" + (m.localize ? " loc" : "");
+  const st = $("navSt");
+  const cls = { driving: "run", rotating: "run", planning: "run", arrived: "ok", error: "bad", blocked: "wait", waiting: "wait" }[n.state] || "";
+  const extra = n.active && n.shuttle.length ? ` · mekik ${n.shuttle.join("↔")} · ${n.trips} varış` : "";
+  const txt = n.state === "idle" && !n.msg ? st._h0 || st.textContent : `${NAV_TXT[n.state] || n.state}${n.msg ? " · " + n.msg : ""}${extra}`;
+  if (!st._h0) st._h0 = st.innerHTML;
+  if (n.state === "idle" && !n.msg) { if (st.innerHTML !== st._h0) st.innerHTML = st._h0; st.className = "navst"; }
+  else { if (st.textContent !== txt) st.textContent = txt; st.className = "navst " + cls; }
+  $("navStop").disabled = !n.active;
+}
+
+// ---------------------------------------------------------------- Sürüş ayarları penceresi (PID & ivme)
+const tpHist = [];
+function tuneBuild() {
+  if (!CFG || !CFG.tune_spec) return;
+  const groups = { control: "İvme & yön tutma (elle ve otonom sürüşte)", nav: "Otonom sürüş (rota PID, hız, güvenlik)" };
+  let html = "", last = null;
+  for (const sp of CFG.tune_spec) {
+    if (sp.group !== last) { html += `<div class="tp-g">${esc(groups[sp.group] || sp.group)}</div>`; last = sp.group; }
+    const id = (sp.group + "_" + sp.key).replace(/\W/g, "_");
+    html += `<div class="tp-r" title="${esc(sp.help)}"><span>${esc(sp.label)}</span>
+      <input type="range" id="r_${id}" data-k="${sp.group}.${sp.key}" min="${sp.min}" max="${sp.max}" step="${sp.step}">
+      <input type="number" id="n_${id}" data-k="${sp.group}.${sp.key}" min="${sp.min}" max="${sp.max}" step="${sp.step}">
+      <small>${esc(sp.help)}</small></div>`;
+  }
+  $("tpBody").innerHTML = html;
+  $("tpBody").querySelectorAll("input").forEach((el) => {
+    el.addEventListener("input", () => {
+      const k = el.dataset.k, v = +el.value, id = k.replace(/\W/g, "_");
+      $((el.type === "range" ? "n_" : "r_") + id).value = v;
+      send({ type: "tune", key: k, value: v });
+      $("tpSt").textContent = "değişti — kalıcı olması için Kaydet";
+    });
+    el.addEventListener("keydown", (e) => e.stopPropagation());   // WASD sürüşü tetiklemesin
+  });
+  tuneSet(CFG.tune || {});
+}
+function tuneSet(vals) {
+  for (const [k, v] of Object.entries(vals || {})) {
+    if (v == null) continue;
+    const id = k.replace(/\W/g, "_");
+    if ($("r_" + id)) { $("r_" + id).value = v; $("n_" + id).value = v; }
+  }
+}
+$("tuneBtn").onclick = () => { $("tunePanel").classList.toggle("hidden"); tpDraw(); };
+$("tpClose").onclick = () => $("tunePanel").classList.add("hidden");
+$("tpSave").onclick = () => send({ type: "tune_save" });
+$("tpReset").onclick = () => ask("Tüm sürüş ayarları config.yaml değerlerine dönsün mü?", "Dön", () => send({ type: "tune_reset" }));
+(function dragPanel() {
+  const p = $("tunePanel"), h = $("tpHead"); let d = null;
+  h.addEventListener("pointerdown", (e) => { if (e.target.closest("button")) return; const r = p.getBoundingClientRect(); d = { dx: e.clientX - r.left, dy: e.clientY - r.top }; h.setPointerCapture(e.pointerId); });
+  h.addEventListener("pointermove", (e) => { if (!d) return; p.style.left = Math.max(0, e.clientX - d.dx) + "px"; p.style.top = Math.max(0, e.clientY - d.dy) + "px"; p.style.right = "auto"; });
+  h.addEventListener("pointerup", () => (d = null));
+})();
+function tunePush() {
+  const d = S.drive; if (!d) return;
+  const now = performance.now() / 1000;
+  tpHist.push([now, (d.out[0] + d.out[1]) / 2, (d.target[0] + d.target[1]) / 2, (d.out[0] - d.out[1]) / 2, (d.target[0] - d.target[1]) / 2]);
+  while (tpHist.length && tpHist[0][0] < now - 12) tpHist.shift();
+  if (!$("tunePanel").classList.contains("hidden")) tpDraw();
+}
+function tpDraw() {
+  const cv = $("tpChart"), r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  if (!r.width) return;
+  if (cv.width !== Math.round(r.width * dpr)) { cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr); }
+  const ctx = cv.getContext("2d"), W = cv.width, H = cv.height, now = performance.now() / 1000;
+  ctx.fillStyle = "#05080c"; ctx.fillRect(0, 0, W, H);
+  const Y = (v) => H / 2 - v * (H / 2 - 6 * dpr), X = (t) => ((t - now + 10) / 10) * W;
+  ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, Y(0)); ctx.lineTo(W, Y(0)); ctx.stroke();
+  ctx.fillStyle = "#475569"; ctx.font = `${10 * dpr}px monospace`; ctx.fillText("+1", 3 * dpr, 11 * dpr); ctx.fillText("−1", 3 * dpr, H - 3 * dpr); ctx.fillText("son 10 sn", W - 62 * dpr, 11 * dpr);
+  [[2, "#86efac", true], [4, "#7dd3fc", true], [1, "#22c55e", false], [3, "#38bdf8", false]].forEach(([k, c, dash]) => {
+    ctx.strokeStyle = c; ctx.lineWidth = (dash ? 1.2 : 2) * dpr; ctx.setLineDash(dash ? [4 * dpr, 4 * dpr] : []);
+    ctx.beginPath(); tpHist.forEach((h, i) => (i ? ctx.lineTo(X(h[0]), Y(h[k])) : ctx.moveTo(X(h[0]), Y(h[k])))); ctx.stroke();
+  });
+  ctx.setLineDash([]);
+}

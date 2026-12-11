@@ -26,6 +26,8 @@ from .control import DriveController, clamp, num
 from .gamepad import Gamepad
 from .lidar import find_lidar_port, make_lidar
 from .mapper import Mapper
+from .nav import Navigator
+from . import tuning
 from .imu import DemoImu, Imu
 from .odometry import Odometry
 from .ros_bridge import RosBridge
@@ -37,7 +39,7 @@ ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 
 DEFAULTS = {"web": {}, "control": {}, "motors": {}, "gamepad": {}, "arduino": {}, "encoder": {}, "imu": {}, "ros": {},
-            "camera": {"width": 640, "height": 480}, "lidar": {}, "map": {}}
+            "camera": {"width": 640, "height": 480}, "lidar": {}, "map": {}, "nav": {}}
 
 
 def load_config(path: str | None) -> dict:
@@ -58,6 +60,21 @@ def load_config(path: str | None) -> dict:
     if cal:
         cfg["encoder"].update(cal)              # sihirbazın kaydettiği değerler config.yaml'ı ezer
         log.info("Enkoder kalibrasyonu yüklendi: %s", cal)
+    # config.yaml'daki sürüş ayarları "varsayılana dön" için saklanır, sonra kayıtlı ayarlar uygulanır
+    c = cfg["control"]
+    c.setdefault("accel_per_s", 1.5)
+    c.setdefault("decel_per_s", 4.0)
+    c.setdefault("turn_accel_per_s", c["accel_per_s"])
+    c.setdefault("turn_decel_per_s", c["decel_per_s"])
+    from .nav import DEFAULTS as NAV_DEFAULTS
+    for k, v in NAV_DEFAULTS.items():
+        cfg["nav"].setdefault(k, v)
+    cfg["_tune_factory"] = {g: {k: cfg[g].get(k) for gg, k, *_ in tuning.SPEC if gg == g} for g in ("control", "nav")}
+    tn = tuning.load_tuning()
+    for g, vals in tn.items():
+        cfg[g].update(vals)
+    if tn:
+        log.info("Sürüş ayarları yüklendi: %s", tn)
     cfg["camera"].setdefault("width", 640)
     cfg["camera"].setdefault("height", 480)
     return cfg
@@ -132,6 +149,9 @@ class Rover:
                                  on_flip=self.on_lidar_flip)
         self.mapper = Mapper(cfg["map"], cfg["lidar"])
         self.mapper.odom_fn = self.odom_for_map
+        self.nav = Navigator(cfg["nav"], self.mapper, scan_fn=lambda: self.last_scan,
+                             yaw_fn=lambda: self.imu.yaw if (self.imu is not None and self.imu.ok) else None,
+                             lidar_offset_deg=float(cfg["lidar"].get("mount_offset_deg", 0)))
         self.last_scan = []
         self.lidar = make_lidar(cfg["lidar"], self.on_scan, demo=demo)
         if demo and self.lidar is not None and self.odom is not None:
@@ -260,7 +280,21 @@ class Rover:
                     self.ctrl.imu_yaw, self.ctrl.imu_gz = self.imu.yaw, self.imu.gz
                 else:
                     self.ctrl.imu_yaw = None
-                self.ctrl.step()
+                now = time.monotonic()
+                if self.nav.active and self.ctrl.estop:
+                    self.nav.stop("E-STOP")
+                    self.event("Otonom sürüş durdu (E-STOP)", "warn")
+                nc = self.nav.tick(now, self.ctrl.supervised) if not self.ctrl.estop else None
+                self.ctrl.nav_cmd = None if nc is None else (nc[0], nc[1], now)
+                self.ctrl.step(now)
+                if self.ctrl.nav_cancel and self.nav.active:
+                    self.nav.stop("elle müdahale (kol / web)")
+                    self.ctrl.nav_cmd = None
+                    self.event("Otonom sürüş elle müdahaleyle durduruldu", "warn")
+                if self.nav.state in ("arrived", "error") and getattr(self, "_nav_last", None) != (self.nav.state, self.nav.msg):
+                    self.event(("✔ " if self.nav.state == "arrived" else "✘ ") + self.nav.msg,
+                               "info" if self.nav.state == "arrived" else "warn")
+                self._nav_last = (self.nav.state, self.nav.msg)
                 if self.calib:
                     self.calib.tick()
                 if self.ctrl.pwm != (0, 0):
@@ -310,6 +344,7 @@ class Rover:
             "camera": self.camera.snapshot(),
             "lidar": lid,
             "map": self.mapper.snapshot(),
+            "nav": self.nav.snapshot(),
             "sys": self.sys.data,
             "events": self.events[-8:],
             "clients": len(self.clients),
@@ -488,7 +523,8 @@ class Rover:
             await ws.send_str(json.dumps({"type": "hello", "config": {
                 "control": self.cfg["control"], "camera": {"width": self.cfg["camera"]["width"],
                                                            "height": self.cfg["camera"]["height"]},
-                "lidar_max_m": self.cfg["lidar"].get("max_range_m", 8)}}))
+                "lidar_max_m": self.cfg["lidar"].get("max_range_m", 8),
+                "tune_spec": tuning.spec_json(), "tune": tuning.current(self.cfg)}}))
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT:
                     continue
@@ -615,6 +651,67 @@ class Rover:
             self.event("Harita sıfırlandı")
         elif t == "map_pause":
             self.mapper.set_paused(bool(m.get("on", True)))
+        elif t == "map_load":
+            try:
+                r = await asyncio.to_thread(self.mapper.load, str(m.get("name", "")))
+                self.nav.stop("")
+                self.event(f"Harita yüklendi: {r['name']} — harita donduruldu, yalnızca konum bulunuyor. "
+                           "Araç haritalamaya başlanan yerde değilse haritada 'Konumu ayarla' ile göster.")
+                await ws.send_str(json.dumps({"type": "map_loaded", "ok": True, **r}))
+            except Exception as e:
+                self.event(f"Harita yüklenemedi: {e}", "warn")
+                await ws.send_str(json.dumps({"type": "map_loaded", "ok": False, "error": str(e)}))
+        elif t == "set_pose":
+            x, y = self.mapper.px_to_m(num(m.get("px")), num(m.get("py")))
+            th = -num(m.get("screen_deg"))
+            self.mapper.set_pose(x, y, th)
+            self.nav._last_pose = None
+            self.event(f"Konum ayarlandı: x {x:.2f} m, y {y:.2f} m, yön {th:.0f}°")
+        elif t == "point_set":
+            name = str(m.get("name", "")).strip()
+            if m.get("delete"):
+                self.mapper.set_point(name, None)
+                self.event(f"Nokta silindi: {name}")
+            else:
+                x, y = self.mapper.px_to_m(num(m.get("px")), num(m.get("py")))
+                k = self.mapper.set_point(name, x, y)
+                self.event(f"Nokta {k}: x {x:.2f} m, y {y:.2f} m"
+                           + ("" if self.mapper.loaded_name else " (haritayı kaydedince onunla saklanır)"))
+        elif t == "nav_go":
+            if c.estop:
+                self.event("Otonom sürüş için önce E-STOP kilidini aç", "warn")
+                return
+            sh = m.get("shuttle")
+            if m.get("px") is not None:
+                target = self.mapper.px_to_m(num(m.get("px")), num(m.get("py")))
+            else:
+                target = str(m.get("target", ""))
+            ok, err = self.nav.go(target, shuttle=[str(x) for x in sh] if sh else None)
+            if ok:
+                if not self.mapper.localize:
+                    self.event("Uyarı: kayıtlı harita yüklü değil — haritalama sürerken gidiliyor", "warn")
+                self.event("Otonom sürüş: " + (" ↔ ".join(sh) + " mekik" if sh else
+                                                (target if isinstance(target, str) else "seçilen nokta")))
+            else:
+                self.event("Otonom sürüş başlamadı: " + err, "warn")
+        elif t == "nav_stop":
+            self.nav.stop("durduruldu")
+            self.event("Otonom sürüş durduruldu")
+        elif t == "tune":
+            key = str(m.get("key", ""))
+            g, _, k = key.partition(".")
+            v = tuning.clamp_value(g, k, m.get("value"))
+            if v is not None:
+                self.cfg[g][k] = v
+        elif t == "tune_save":
+            p = await asyncio.to_thread(tuning.save_tuning, self.cfg)
+            self.event(f"Sürüş ayarları kaydedildi ({p})")
+            await ws.send_str(json.dumps({"type": "tune", "values": tuning.current(self.cfg), "saved": True}))
+        elif t == "tune_reset":
+            for g, vals in self.cfg.get("_tune_factory", {}).items():
+                self.cfg[g].update({k: v for k, v in vals.items() if v is not None})
+            self.event("Sürüş ayarları config.yaml değerlerine döndü (kaydetmeden kalıcı olmaz)")
+            await ws.send_str(json.dumps({"type": "tune", "values": tuning.current(self.cfg)}))
         elif t == "map_save":
             name = await asyncio.to_thread(self.mapper.save, str(m.get("name", "")))
             self.event(f"Harita kaydedildi: {name}")

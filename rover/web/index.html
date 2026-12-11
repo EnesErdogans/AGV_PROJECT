@@ -21,6 +21,7 @@
     <span class="pill" id="pBat" title="Batarya (Arduino A0)">BATARYA <b>—</b></span>
     <span class="pill" id="pPi" title="Raspberry Pi">PI <b>—</b></span>
   </div>
+  <button id="tuneBtn" class="btn sm" title="Kalkış / dönüş ivmesi, PID ve otonom sürüş ayarları">⚙ Sürüş ayarları</button>
   <button id="unlock" class="btn hidden">Kilidi aç</button>
   <button id="estop" class="estop">E-STOP</button>
 </header>
@@ -115,6 +116,23 @@
       <input id="mapName" placeholder="harita adı" maxlength="40">
       <button class="btn sm pri" id="mapSave">Kaydet</button>
     </div>
+    <div class="navbox">
+      <div class="navhead"><b>Otonom sürüş</b> <span class="navmode" id="navMode">—</span></div>
+      <div class="row navrow">
+        <div class="seg" id="navTool" title="Önce bir araç seç, sonra SLAM haritasına tıkla">
+          <button data-t="pose" title="Aracın haritadaki yerine tıkla ve baktığı yöne sürükle">Konumu ayarla</button>
+          <button data-t="A">A koy</button><button data-t="B">B koy</button>
+          <button data-t="go" title="Haritada tıkladığın yere git">Buraya git</button>
+        </div>
+      </div>
+      <div class="row navrow">
+        <button class="btn sm pri" id="navGoA">A'ya git</button>
+        <button class="btn sm pri" id="navGoB">B'ye git</button>
+        <button class="btn sm pri" id="navShuttle" title="A ile B arasında sürekli gidip gel (her noktada bekler)">A ↔ B mekik</button>
+        <button class="btn sm stopbtn" id="navStop">Otonomu durdur</button>
+      </div>
+      <div class="navst" id="navSt">Haritalama bitince haritayı kaydet → Kayıtlı haritalar'dan <b>Yükle</b> → A ve B'yi işaretle → git.</div>
+    </div>
     <details id="mapsBox"><summary>Kayıtlı haritalar</summary><ul id="maps"></ul></details>
   </section>
 
@@ -183,6 +201,15 @@
     <ul id="events"></ul>
   </section>
 </main>
+<div id="tunePanel" class="tunepanel hidden" role="dialog" aria-label="Sürüş ayarları">
+  <div class="tp-h" id="tpHead"><b>⚙ Sürüş ayarları — PID &amp; ivme</b><button class="btn sm" id="tpClose">✕</button></div>
+  <canvas id="tpChart"></canvas>
+  <div class="tp-leg"><span class="lv">━ ileri hız (çıkış)</span><span class="lvt">┅ hedef</span><span class="lw">━ dönüş (çıkış)</span><span class="lwt">┅ hedef</span></div>
+  <div class="tp-body" id="tpBody"></div>
+  <div class="tp-f"><button class="btn sm" id="tpReset" title="config.yaml'daki değerlere dön">Varsayılana dön</button>
+    <span class="tp-st" id="tpSt">değişiklikler anında etkili</span>
+    <button class="btn sm pri" id="tpSave" title="Pi'ye kalıcı yaz (~/.config/agv/surus_ayar.yaml)">Kaydet</button></div>
+</div>
 <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
   <div class="mbox"><p id="mText"></p>
     <div class="mrow"><button class="btn" id="mCancel">Vazgeç</button><button class="btn pri" id="mOk">Evet</button></div>

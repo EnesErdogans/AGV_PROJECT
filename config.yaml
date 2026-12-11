@@ -21,6 +21,8 @@ control:
   steer_gain: 0.85        # arcade/trigger modunda dönüş gücü
   accel_per_s: 1.5        # hızlanma rampası (birim/sn, 1 = tam gaz). Büyük/ağır araç için yumuşak
   decel_per_s: 4.0        # yavaşlama rampası (daha hızlı durur)
+  turn_accel_per_s: 1.5   # dönüşe giriş rampası (ayrı: ağır araçta dönüşü yumuşat)
+  turn_decel_per_s: 4.0   # dönüşten çıkış
   loop_hz: 50             # kontrol döngüsü
   web_timeout_s: 0.5      # web’den komut gelmezse bu süre sonunda dur
   # --- Hedef takip modu (kolda X ya da arayüzde "Takip et") ---
@@ -42,8 +44,8 @@ control:
 motors:
   min_pwm: 30             # motorun kıpırdamaya başladığı PWM (BTS7960 + yükte genelde 25-50)
   max_pwm: 255
-  invert_left: false      # sol motor ters dönüyorsa true yap (Mega'yı yeniden yüklemek gerekmez)
-  invert_right: false
+  invert_left: true       # sol motor ters dönüyorsa true yap (Mega'yı yeniden yüklemek gerekmez)
+  invert_right: true 
   swap_sides: false       # sol/sağ motor karışıksa true
   # Düz gitme ayarı (enkodersiz geçici çözüm). Araç düz komutta:
   #   SOLA çekiyorsa → sağ motor güçlü → trim'i ARTIR (ör. 0.05 = sağı %5 kıs)
@@ -127,6 +129,29 @@ map:
   no_return: skip         # dönüş gelmeyen ışın: skip = bilinmiyor (önerilen) · free = o yön boş (cam/siyah yüzeyi silebilir)
   hole_width_mm: 400
   map_quality: 50
+
+# Otonom sürüş (kayıtlı haritada A ↔ B). Bu değerlerin çoğu arayüzdeki "⚙ Sürüş ayarları"
+# penceresinden canlı ayarlanır ve ~/.config/agv/surus_ayar.yaml'a kaydedilir (burayı ezer).
+nav:
+  robot_radius_m: 0.45    # araç merkezinden en uzak köşeye (+ pay). Yol duvara bu kadar yaklaşmaz
+  safety_margin_m: 0.25   # bundan da yakın geçmek "pahalı" → rota koridorun ortasından gider
+  allow_unknown: false    # haritada gri (hiç görülmemiş) alandan geçme
+  speed: 0.35             # düz yolda gaz (0..1). Hız sınırı kaydırıcısından bağımsız
+  turn_max: 0.45
+  lookahead_m: 0.7        # pure pursuit bakış mesafesi
+  kp: 1.2                 # rota PID (açı farkı radyan → dönüş)
+  ki: 0.0
+  kd: 0.15
+  rotate_deg: 50          # açı farkı bundan büyükse önce yerinde dön
+  goal_tol_m: 0.25
+  slow_radius_m: 1.0
+  stop_dist_m: 0.6        # önde engel → dur (LiDAR, ±stop_cone_deg)
+  slow_dist_m: 1.2
+  stop_cone_deg: 35
+  blocked_replan_s: 3     # engel kalkmazsa etrafından yeni yol ara
+  blocked_give_up_s: 30
+  shuttle_wait_s: 5       # mekik modunda her noktada bekleme (yükleme/boşaltma)
+  require_supervision: true   # web sayfası açık ya da kol bağlı değilse otonom sürme
 
 # ROS 2 köprüsü (Ubuntu + ROS 2 Humble/Jazzy). Program /scan, /odom, TF, /imu/data yayınlar.
 # Harita: ros2 launch ~/agv-pi/ros/agv_slam.launch.py   (slam_toolbox) — RViz'de izle

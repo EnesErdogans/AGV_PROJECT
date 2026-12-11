@@ -294,6 +294,37 @@ Arayüzde **IMU 3B ↗** düğmesine bas ya da http://agv:8080/imu adresini aç.
 - yön tutma durumu,
 - son 10 saniyenin grafiği.
 
+## 9. Otonom sürüş — haritada A ↔ B (fabrikada yük taşıma)
+
+1. **Haritala:** LiDAR kartında *SLAM haritası* görünümünde aracı tüm alanda yavaşça gezdir.
+   Haritalamaya başladığın yer haritanın başlangıç noktası (0,0) olur. Bu nokta bir "ev"
+   istasyonuysa sonra işin kolaylaşır.
+2. **Kaydet:** Harita adı yaz → *Kaydet*.
+3. **Yükle:** *Kayıtlı haritalar* → *Yükle*. Harita **dondurulur**: SLAM artık haritayı bozmaz,
+   yalnızca aracın bu haritadaki yerini bulur (araç simgesi yeşil olur).
+   Araç haritalamaya başlanan yerde değilse *Konumu ayarla* → haritada aracın yerine tıkla ve
+   baktığı yöne sürükle.
+4. **Noktaları işaretle:** *A koy* / *B koy* → haritaya tıkla. Noktalar haritayla birlikte saklanır.
+5. **Git:** *A'ya git*, *B'ye git* ya da *A ↔ B mekik* (her noktada `shuttle_wait_s` bekler).
+   *Buraya git*, tıkladığın herhangi bir yere gider.
+
+Nasıl çalışır: harita ~8 cm hücrelere bölünür, engeller araç yarıçapı kadar şişirilir ve **A\*** ile en
+kısa güvenli yol bulunur (yeşil kesikli çizgi). Araç bu yolu **pure pursuit + PID** ile takip eder.
+Önde `stop_dist_m` içinde engel görürse durur, `blocked_replan_s` sonra engelin etrafından yeni yol arar.
+Kol ya da web ile müdahale, E-STOP veya web sayfasının kapanması otonom sürüşü durdurur.
+
+**⚙ Sürüş ayarları** (üst çubuk) penceresinde şunlar canlı ayarlanır:
+- kalkış, fren, dönüşe giriş ve dönüşten çıkış ivmeleri (elle ve otonom sürüşte),
+- yön tutma PID'i, rota PID'i, otonom hız, bakış mesafesi ve güvenlik mesafeleri.
+
+Penceredeki grafik hedef ve gerçek komutu gösterir, rampanın etkisini oradan görürsün.
+*Kaydet* ile Pi'ye yazılır (`~/.config/agv/surus_ayar.yaml`) ve PC'den kod gönderince silinmez.
+
+İlk denemeler için öneriler:
+- `speed` değerini 0,25 civarında tut, aracın yanında dur.
+- Araç rotada salınıyorsa önce **Rota Kp**'yi düşür ya da **Bakış mesafesi**'ni artır, sonra Kd'yi biraz artır.
+- Köşeleri geniş alıyorsa bakış mesafesini düşür.
+
 ## Dosyalar
 
 ```
