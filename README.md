@@ -274,11 +274,13 @@ Sonra GitHub'da **Pull Request** aç. Biri kontrol edip `main`'e birleştirir.
 
 | Etiket | Tarih | Neler var? |
 |---|---|---|
-| [`v4`](../../tree/v4) | 9 Ara 2026 | Enkoder kalibrasyon sihirbazı, hayalet duvar ve harita kayması düzeltmeleri, LiDAR yön tespiti, ROS 2 / RViz |
-| [`v5`](../../tree/v5) | 11 Ara 2026 | Kayıtlı haritada **A ↔ B otonom sürüş** (A\* + pure pursuit), mekik modu, ayrı kalkış/dönüş ivmesi, **Sürüş ayarları** penceresi, yeni Mega yükleme betiği |
-| [`v5.1`](../../tree/v5.1) | 24 Ara 2026 | Rota iyileştirmeleri: duvara mesafeye göre maliyet (koridor ortası), A\* için C sürümü (~20 kat hızlı), virajdan önce yavaşlama, noktada **varış yönü**, rotadan sapınca yeniden planlama, sıkışma algılama; bu README, elektronik tutucu dosyaları |
+| [`surum/v4`](../../tree/surum/v4) | 9 Ara 2026 | Enkoder kalibrasyon sihirbazı, hayalet duvar ve harita kayması düzeltmeleri, LiDAR yön tespiti, ROS 2 / RViz |
+| [`surum/v5`](../../tree/surum/v5) | 11 Ara 2026 | Kayıtlı haritada **A ↔ B otonom sürüş** (A\* + pure pursuit), mekik modu, ayrı kalkış/dönüş ivmesi, **Sürüş ayarları** penceresi, yeni Mega yükleme betiği |
+| [`surum/v5.1`](../../tree/surum/v5.1) | 24 Ara 2026 | Rota iyileştirmeleri: duvara mesafeye göre maliyet (koridor ortası), A\* için C sürümü (~20 kat hızlı), virajdan önce yavaşlama, noktada **varış yönü**, rotadan sapınca yeniden planlama, sıkışma algılama; bu README, elektronik tutucu dosyaları |
 
-Sürümler arasındaki farkı görmek için: `git diff v4 v5 --stat`.
+Her sürüm ayrı bir dalda durur (`surum/v4`, `surum/v5`, `surum/v5.1`), güncel kod `main`'de.
+Eski bir sürümü denemek için `git checkout surum/v4`, iki sürüm arasındaki farkı görmek için
+`git diff surum/v4 surum/v5 --stat`.
 
 ## 11. Bilinen sorunlar ve yapılacaklar
 
