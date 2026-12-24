@@ -674,8 +674,9 @@ class Rover:
                 self.event(f"Nokta silindi: {name}")
             else:
                 x, y = self.mapper.px_to_m(num(m.get("px")), num(m.get("py")))
-                k = self.mapper.set_point(name, x, y)
-                self.event(f"Nokta {k}: x {x:.2f} m, y {y:.2f} m"
+                th = None if m.get("screen_deg") is None else -num(m.get("screen_deg"))
+                k = self.mapper.set_point(name, x, y, th)
+                self.event(f"Nokta {k}: x {x:.2f} m, y {y:.2f} m" + ("" if th is None else f", varış yönü {th:.0f}°")
                            + ("" if self.mapper.loaded_name else " (haritayı kaydedince onunla saklanır)"))
         elif t == "nav_go":
             if c.estop:

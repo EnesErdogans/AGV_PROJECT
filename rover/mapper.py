@@ -191,7 +191,7 @@ class Mapper(threading.Thread):
             self.mapbytes = screen.tobytes()
         self.localize = True
         self.loaded_name = safe
-        self.points = {k: [float(v[0]), float(v[1])] for k, v in (meta.get("points") or {}).items()}
+        self.points = {k: [float(t) for t in v[:3]] for k, v in (meta.get("points") or {}).items()}
         self.set_pose(*(pose or (0.0, 0.0, 0.0)))
         log.info("Harita yüklendi (lokalizasyon): %s", safe)
         return {"name": safe, "points": self.points}
@@ -211,13 +211,17 @@ class Mapper(threading.Thread):
         self.pose_seq += 1
         self._odom_last = None
 
-    def set_point(self, name: str, x_m: float | None, y_m: float | None = None):
-        """Adlandırılmış nokta kaydet/sil. Yüklü haritaya bağlıysa onun .json dosyasına da yazılır."""
+    def set_point(self, name: str, x_m: float | None, y_m: float | None = None, th_deg: float | None = None):
+        """Adlandırılmış nokta kaydet/sil. th_deg verilirse araç o noktaya o yöne dönerek varır.
+        Yüklü haritaya bağlıysa onun .json dosyasına da yazılır."""
         key = self._safe(name)[:20] or "N"
         if x_m is None:
             self.points.pop(key, None)
         else:
-            self.points[key] = [round(float(x_m), 3), round(float(y_m), 3)]
+            v = [round(float(x_m), 3), round(float(y_m), 3)]
+            if th_deg is not None:
+                v.append(round((float(th_deg) + 180.0) % 360.0 - 180.0, 1))
+            self.points[key] = v
         if self.loaded_name:
             p = os.path.join(self.save_dir, self.loaded_name + ".json")
             try:

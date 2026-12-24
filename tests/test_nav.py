@@ -187,6 +187,75 @@ def test_split_ramps_turn_slower_than_drive():
     assert 0.05 < w < 0.15                               # 0,5/sn × 0,2 sn = 0,1
 
 
+def test_c_and_python_astar_find_same_cost():
+    from rover.nav import DEFAULTS as D, Grid, _astar_py, astar
+    img = room_with_wall()
+    g = Grid(img.tobytes(), SIZE, RES, METERS, dict(D))
+    s, e = g.m_to_cell(-3.0, -2.0), g.m_to_cell(3.0, -2.0)
+
+    def cost(cells):
+        return sum((math.sqrt(2) if a[0] != b[0] and a[1] != b[1] else 1.0) * (1 + g.cost[b])
+                   for a, b in zip(cells, cells[1:]))
+    c_path, py_path = astar(g, s, e), _astar_py(g, s, e)
+    assert c_path and py_path
+    assert abs(cost(c_path) - cost(py_path)) < 1e-3
+
+
+def test_path_keeps_safety_margin_from_walls():
+    """2,4 m koridor, başlangıç/hedef duvara yakın: rota duvardan yarıçap + güvenlik payı
+    (0,45 + 0,25 m) uzakta gider, ceza olmasa yarıçap sınırına (0,45 m) yapışırdı."""
+    img = np.full((SIZE, SIZE), 255, np.uint8)
+    _, ya = px(0, 1.2)
+    _, yb = px(0, -1.2)
+    img[ya - 2:ya, :] = 0
+    img[yb:yb + 2, :] = 0
+    from rover.nav import densify
+    r = plan(img.tobytes(), SIZE, RES, METERS, {}, (-5.0, 0.7), (5.0, 0.7))
+    assert r["ok"]
+    wall_gap = [1.2 - abs(y) for x, y in densify(r["path"], 0.1) if -3 < x < 3]
+    assert min(wall_gap) >= 0.7 - 0.1, min(wall_gap)
+    r0 = plan(img.tobytes(), SIZE, RES, METERS, {"wall_cost": 0.0}, (-5.0, 0.7), (5.0, 0.7))
+    gap0 = [1.2 - abs(y) for x, y in densify(r0["path"], 0.1) if -3 < x < 3]
+    assert min(gap0) < min(wall_gap) - 0.1                  # ceza kapalıyken duvara daha yakın
+
+
+def test_arrival_heading_and_stuck_detection():
+    img = room_with_wall(gap_y=(-4, 4))
+    m = FakeMapper(img)
+    m.pose = (-3.0, 0.0, 0.0)
+    m.points["D"] = [0.0, 0.0, 90.0]                      # D'ye varınca kuzeye (sola 90°) bak
+    nav = Navigator({}, m)
+    ctrl = DriveController({"auto_arm": True, "accel_per_s": 2.0, "decel_per_s": 4.0}, {"min_pwm": 30, "max_pwm": 255})
+    ctrl.need_neutral = False
+    nav.go("D")
+    wait_plan(nav)
+    log = simulate(nav, ctrl, m)
+    assert nav.state == "arrived", nav.msg
+    assert "aligning" in [st for *_, st in log]
+    assert abs(((m.pose[2] - 90.0) + 180) % 360 - 180) < 12
+    # sıkışma: komut var, konum değişmiyor
+    m2 = FakeMapper(img)
+    m2.pose = (-3.0, 0.0, 0.0)
+    m2.points["E"] = [3.0, 0.0]
+    nav2 = Navigator({"stuck_s": 2.0}, m2)
+    nav2.go("E")
+    wait_plan(nav2)
+    t = 0.0
+    while t < 5 and nav2.state != "error":
+        nav2.tick(t)
+        t += 0.05
+    assert nav2.state == "error" and "ilerlemedi" in nav2.msg
+
+
+def test_corner_slowdown():
+    m = FakeMapper(room_with_wall())
+    nav = Navigator({"corner_slow": 0.4, "corner_look_m": 1.5}, m)
+    straight = [(x / 10, 0.0) for x in range(30)]
+    corner = [(x / 10, 0.0) for x in range(10)] + [(0.9, y / 10) for y in range(1, 20)]
+    assert nav._corner_factor(straight, 0) > 0.99
+    assert abs(nav._corner_factor(corner, 0) - 0.4) < 0.05
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):

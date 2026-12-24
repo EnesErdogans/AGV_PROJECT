@@ -36,6 +36,7 @@ DEFAULTS = {
     "free_thresh": 140,         # harita pikseli bundan açıksa boş
     "occ_thresh": 90,           # bundan koyuysa engel
     "allow_unknown": False,     # gri (hiç görülmemiş) alandan geçmeye izin
+    "wall_cost": 6.0,           # duvara yakınlık cezası (büyük = koridorun tam ortasından gider)
     # takip
     "speed": 0.35,              # düz yolda gaz (0..1, hız sınırından bağımsız)
     "min_speed": 0.12,          # yavaşlarken inilecek en düşük gaz
@@ -46,6 +47,11 @@ DEFAULTS = {
     "kd": 0.15,
     "rotate_deg": 50.0,         # açı farkı bundan büyükse önce yerinde dön
     "goal_tol_m": 0.25,         # hedefe bu kadar yaklaşınca vardı say
+    "heading_tol_deg": 8.0,     # noktaya yön verildiyse varışta bu toleransa kadar yerinde döner
+    "corner_slow": 0.5,         # keskin virajda hız bu orana kadar düşer (1 = virajda yavaşlama yok)
+    "corner_look_m": 1.5,       # virajı bu kadar önceden görür
+    "off_path_m": 0.8,          # rotadan bu kadar uzaklaşırsa yeni yol hesaplar
+    "stuck_s": 5.0,             # komut verildiği halde bu süre hiç ilerlemezse durur (sıkıştı / patinaj)
     "slow_radius_m": 1.0,       # hedefe bu mesafeden itibaren yavaşla
     # güvenlik
     "stop_dist_m": 0.6,         # önde bu mesafede engel → dur
@@ -81,6 +87,29 @@ def dilate(mask: np.ndarray, r: int) -> np.ndarray:
     return out
 
 
+def distance_cells(occ: np.ndarray) -> np.ndarray:
+    """Her hücrenin en yakın engele uzaklığı (hücre). OpenCV varsa gerçek Öklid mesafesi,
+    yoksa 8 komşulu dalga yayılımı (biraz kaba ama yeterli)."""
+    free = (~occ).astype(np.uint8)
+    try:
+        import cv2
+        return cv2.distanceTransform(free, cv2.DIST_L2, 5).astype(np.float32)
+    except Exception:
+        pass
+    d = np.where(occ, 0.0, np.inf).astype(np.float32)
+    H, W = d.shape
+    changed = True
+    while changed:                     # iki yönlü chamfer geçişi, sabitlenene kadar
+        old = d.copy()
+        for dy, dx, w in ((0, 1, 1.0), (1, 0, 1.0), (1, 1, SQ2), (1, -1, SQ2)):
+            for sy, sx in ((dy, dx), (-dy, -dx)):
+                src = d[max(0, -sy):H - max(0, sy), max(0, -sx):W - max(0, sx)] + w
+                dst = d[max(0, sy):H - max(0, -sy), max(0, sx):W - max(0, -sx)]
+                np.minimum(dst, src, out=dst)
+        changed = not np.array_equal(old, d)
+    return d
+
+
 class Grid:
     """Planlama ızgarası. Hücre (satır, sütun) ↔ harita pikseli ↔ metre."""
 
@@ -99,15 +128,20 @@ class Grid:
             if 0 <= r < n and 0 <= c < n:
                 occ[r, c] = True
         self.cell_m = ds / res
-        rr = int(math.ceil(float(cfg["robot_radius_m"]) / self.cell_m))
-        rm = int(math.ceil((float(cfg["robot_radius_m"]) + float(cfg["safety_margin_m"])) / self.cell_m))
         self.occ = occ
         unknown = ~free & ~occ
-        self.hard = dilate(occ, rr)
+        # duvar mesafesi (hücre): araç yarıçapından yakını yasak, güvenlik payı içinde
+        # duvara yaklaştıkça artan ceza → rota koridorun ortasından ve köşelerden uzak gider
+        dist = distance_cells(occ) * self.cell_m
+        rad = float(cfg["robot_radius_m"])
+        margin = max(float(cfg["safety_margin_m"]), 1e-3)
+        self.hard = dist <= rad
         if not cfg.get("allow_unknown"):
             self.hard |= unknown
-        soft = dilate(occ, rm) & ~self.hard
-        self.cost = np.where(soft, 4.0, 0.0)
+        pen = np.clip((rad + margin - dist) / margin, 0.0, 1.0)
+        self.cost = (float(cfg.get("wall_cost", 6.0)) * pen * pen).astype(np.float32)
+        self.cost[self.hard] = 0.0
+        self.dist_m = dist
         self.free = free
 
     # ---- dönüşümler
@@ -158,54 +192,120 @@ class Grid:
                 r += sr
 
 
-def astar(grid: Grid, start: tuple[int, int], goal: tuple[int, int]) -> list[tuple[int, int]] | None:
-    """8 komşulu A*. Köşe kesmez (iki yanı da serbest değilse çapraz geçmez)."""
+_CLIB = None          # None = denenmedi, False = kullanılamıyor
+
+
+def _c_astar_lib():
+    """rover/astar.c'yi bir kez derleyip yükle (~/.cache/agv). gcc yoksa False."""
+    global _CLIB
+    if _CLIB is not None:
+        return _CLIB
+    _CLIB = False
+    try:
+        import ctypes
+        import hashlib
+        import os
+        import subprocess
+        src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "astar.c")
+        with open(src, "rb") as f:
+            tag = hashlib.sha1(f.read()).hexdigest()[:10]
+        cache = os.path.expanduser("~/.cache/agv")
+        os.makedirs(cache, exist_ok=True)
+        so = os.path.join(cache, f"libagv_astar_{tag}.so")
+        if not os.path.exists(so):
+            tmp = so + f".{os.getpid()}.tmp"
+            subprocess.run(["gcc", "-O2", "-shared", "-fPIC", src, "-o", tmp, "-lm"],
+                           check=True, capture_output=True, timeout=60)
+            os.replace(tmp, so)
+        lib = ctypes.CDLL(so)
+        lib.agv_astar.restype = ctypes.c_int
+        lib.agv_astar.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                  ctypes.c_void_p, ctypes.c_int]
+        _CLIB = lib
+        log.info("A* hızlı (C) sürümü kullanılıyor")
+    except Exception as e:
+        log.info("A* C sürümü kullanılamıyor (%s) — Python sürümü kullanılacak", e)
+    return _CLIB
+
+
+def astar(grid: Grid, start: tuple[int, int], goal: tuple[int, int], use_c: bool = True):
+    """8 komşulu A*. Köşe kesmez (iki yanı da serbest değilse çapraz geçmez).
+    Önce C sürümü (≈30–50 kat hızlı), olmazsa aynı algoritmanın Python sürümü."""
+    lib = _c_astar_lib() if use_c else False
+    if lib:
+        n = grid.n
+        hard = np.ascontiguousarray(grid.hard, dtype=np.uint8)
+        cost = np.ascontiguousarray(grid.cost, dtype=np.float32)
+        out = np.empty(n * n, dtype=np.int32)
+        k = lib.agv_astar(n, hard.ctypes.data, cost.ctypes.data, start[0] * n + start[1],
+                          goal[0] * n + goal[1], out.ctypes.data, n * n)
+        if k > 0:
+            return [divmod(int(i), n) for i in out[:k]]
+        if k == 0:
+            return None
+    return _astar_py(grid, start, goal)
+
+
+def _astar_py(grid: Grid, start: tuple[int, int], goal: tuple[int, int]) -> list[tuple[int, int]] | None:
+    """Python A* (C derlenemezse). Sıcak döngü düz listelerle (numpy tek eleman erişimi yavaş)."""
     n = grid.n
-    hard, cost = grid.hard, grid.cost
+    hard = grid.hard.ravel().tolist()
+    cost = grid.cost.ravel().tolist()
     sr, sc = start
     gr, gc = goal
     INF = float("inf")
-    g = np.full(n * n, INF)
-    parent = np.full(n * n, -1, dtype=np.int64)
-    closed = np.zeros(n * n, dtype=bool)
-    s = sr * n + sc
-    g[s] = 0.0
-
-    def h(r, c):
-        dr, dc = abs(r - gr), abs(c - gc)
-        return (dr + dc) + (SQ2 - 2) * min(dr, dc)
-
-    heap = [(h(sr, sc), 0.0, s)]
-    nbrs = ((-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
-            (-1, -1, SQ2), (-1, 1, SQ2), (1, -1, SQ2), (1, 1, SQ2))
+    N = n * n
+    g = [INF] * N
+    parent = [-1] * N
+    closed = bytearray(N)
+    s0 = sr * n + sc
     goal_i = gr * n + gc
+    g[s0] = 0.0
+    K = SQ2 - 2.0
+
+    def h(i):
+        r, c = divmod(i, n)
+        dr, dc = abs(r - gr), abs(c - gc)
+        return dr + dc + K * (dr if dr < dc else dc)
+
+    heap = [(h(s0), s0)]
+    push, pop = heapq.heappush, heapq.heappop
+    orth = (-n, n, -1, 1)
+    diag = ((-n - 1, -n, -1), (-n + 1, -n, 1), (n - 1, n, -1), (n + 1, n, 1))
     while heap:
-        _, gcur, i = heapq.heappop(heap)
+        _, i = pop(heap)
         if closed[i]:
             continue
-        closed[i] = True
+        closed[i] = 1
         if i == goal_i:
             break
-        r, c = divmod(i, n)
-        for dr, dc, w in nbrs:
-            rr, cc = r + dr, c + dc
-            if rr < 0 or cc < 0 or rr >= n or cc >= n or hard[rr, cc]:
+        gi = g[i]
+        c = i % n
+        for d in orth:
+            j = i + d
+            if j < 0 or j >= N or (d == -1 and c == 0) or (d == 1 and c == n - 1) or hard[j] or closed[j]:
                 continue
-            if dr and dc and (hard[r, cc] or hard[rr, c]):
-                continue
-            j = rr * n + cc
-            if closed[j]:
-                continue
-            ng = gcur + w + cost[rr, cc] * w
+            ng = gi + 1.0 + cost[j]
             if ng < g[j]:
                 g[j] = ng
                 parent[j] = i
-                heapq.heappush(heap, (ng + h(rr, cc), ng, j))
+                push(heap, (ng + h(j), j))
+        for d, dv, dh in diag:
+            j = i + d
+            if j < 0 or j >= N or (dh == -1 and c == 0) or (dh == 1 and c == n - 1) or hard[j] or closed[j]:
+                continue
+            if hard[i + dv] or hard[i + dh]:
+                continue
+            ng = gi + SQ2 * (1.0 + cost[j])
+            if ng < g[j]:
+                g[j] = ng
+                parent[j] = i
+                push(heap, (ng + h(j), j))
     if not closed[goal_i]:
         return None
     path, i = [], goal_i
     while i != -1:
-        path.append(divmod(int(i), n))
+        path.append(divmod(i, n))
         i = parent[i]
     return path[::-1]
 
@@ -228,11 +328,11 @@ def shortcut(grid: Grid, cells: list[tuple[int, int]]) -> list[tuple[int, int]]:
 
 
 def _crosses_soft(grid, a, b, cells, i, j) -> bool:
-    """Kısaltma, A*'ın kaçındığı 'pahalı' şeride orijinal yoldan daha fazla girmesin."""
-    def soft_count(pts):
-        return sum(1 for r, c in pts if grid.cost[r, c] > 0)
-    line = _bresenham(a, b)
-    return soft_count(line) > soft_count(cells[i:j + 1])
+    """Kısaltma, A*'ın kaçındığı duvar kenarına orijinal yoldan daha fazla girmesin
+    (toplam duvar cezası, küçük bir pay ile, artmamalı)."""
+    def pen(pts):
+        return float(sum(grid.cost[r, c] for r, c in pts))
+    return pen(_bresenham(a, b)) > pen(cells[i:j + 1]) + 0.5
 
 
 def _bresenham(a, b):
@@ -295,9 +395,10 @@ def densify(pts, step=0.1):
 
 # ======================================================================== sürüş
 class Navigator:
-    """Durumlar: idle · planning · driving · rotating · blocked · waiting (mekik) · arrived · error"""
+    """Durumlar: idle · planning · driving · rotating · aligning (varışta yöne dönme) · blocked ·
+    waiting (mekik) · arrived · error"""
 
-    ACTIVE = ("planning", "driving", "rotating", "blocked", "waiting")
+    ACTIVE = ("planning", "driving", "rotating", "aligning", "blocked", "waiting")
 
     def __init__(self, cfg: dict, mapper, scan_fn=lambda: [], yaw_fn=lambda: None, lidar_offset_deg=0.0):
         self.cfg = cfg                       # canlı sözlük: arayüzden değişir
@@ -309,7 +410,7 @@ class Navigator:
         self.lidar_offset = float(lidar_offset_deg)
         self.state = "idle"
         self.msg = ""
-        self.goal = None                     # (ad, x, y)
+        self.goal = None                     # (ad, x, y, varış yönü derece | None)
         self.path: list[tuple[float, float]] = []
         self._dense: list[tuple[float, float]] = []
         self._idx = 0
@@ -331,6 +432,10 @@ class Navigator:
         self.cmd = (0.0, 0.0)
         self.trips = 0
         self._gen = 0                        # eski plan sonuçlarını yok saymak için
+        self._at_goal = False                # konuma varıldı, (varsa) yöne dönülüyor
+        self._prog = None                    # sıkışma takibi: (zaman, x, y, yön)
+        self._offpath_t = -1e9               # son "rotadan saptı" yeniden planlama zamanı
+        self.corner = 1.0                    # viraj hız çarpanı (arayüz için)
 
     @property
     def active(self) -> bool:
@@ -354,12 +459,16 @@ class Navigator:
         if isinstance(target, str):
             if target not in m.points:
                 return False, f"'{target}' noktası haritada yok"
-            x, y = m.points[target]
-            self.goal = (target, x, y)
+            self.goal = self._point_goal(target)
         else:
-            self.goal = ("hedef", float(target[0]), float(target[1]))
+            self.goal = ("hedef", float(target[0]), float(target[1]), None)
         self._start_plan()
         return True, ""
+
+    def _point_goal(self, name):
+        v = self.mapper.points[name]
+        th = float(v[2]) if len(v) > 2 and v[2] is not None else None
+        return (name, float(v[0]), float(v[1]), th)
 
     def stop(self, reason: str = ""):
         was = self.active
@@ -397,7 +506,7 @@ class Navigator:
             m = self.mapper
             x, y, _ = self.pose()
             extra = self.obstacles_world() if replan else []
-            r = plan(m.map_bytes(), m.size, m.res, m.meters, self.cfg, (x, y), self.goal[1:], extra)
+            r = plan(m.map_bytes(), m.size, m.res, m.meters, self.cfg, (x, y), self.goal[1:3], extra)
         except Exception as e:
             log.exception("Planlama hatası")
             r = {"ok": False, "msg": f"planlama hatası: {e}", "path": []}
@@ -417,6 +526,8 @@ class Navigator:
         self.length_m, self.plan_ms = r["length_m"], r.get("ms", 0)
         self._i, self._prev_err = 0.0, None
         self._blocked_since = None
+        self._at_goal = False
+        self._prog = None
         self.state = "driving"
         self.msg = f"{self.goal[0]} noktasına · {self.length_m:.1f} m" + (" (engel etrafından)" if replan else "")
         log.info("Yol: %s → %d nokta, %.1f m, %d ms", self.goal[0], len(self.path), self.length_m, self.plan_ms)
@@ -455,18 +566,17 @@ class Navigator:
             if now >= self._wait_until:
                 self._sh_i = (self._sh_i + 1) % len(self.shuttle)
                 nm = self.shuttle[self._sh_i]
-                x, y = self.mapper.points.get(nm, (None, None))
-                if x is None:
+                if nm not in self.mapper.points:
                     self.state, self.msg = "error", f"'{nm}' noktası silinmiş"
                     return (0.0, 0.0)
-                self.goal = (nm, x, y)
+                self.goal = self._point_goal(nm)
                 self._start_plan()
             else:
                 self.msg = f"{self.goal[0]} noktasında bekliyor · {self._wait_until - now:.0f} sn"
             return (0.0, 0.0)
         if self.state == "planning":
             return (0.0, 0.0)
-        if self.state not in ("driving", "rotating", "blocked"):
+        if self.state not in ("driving", "rotating", "aligning", "blocked"):
             return None
 
         x, y, th = self.pose()
@@ -483,9 +593,25 @@ class Navigator:
             self.cmd = (0.0, 0.0)
             return self.cmd
 
-        gx, gy = self.goal[1], self.goal[2]
+        gx, gy, gth = self.goal[1], self.goal[2], self.goal[3]
         dist_goal = math.hypot(gx - x, gy - y)
         if dist_goal < float(c["goal_tol_m"]):
+            self._at_goal = True
+        if self._at_goal and gth is not None:
+            # konuma varıldı → istenen yöne yerinde dön (yükleme rampasına doğru yanaşma)
+            herr = wrap_pi(math.radians(gth) - th)
+            if abs(math.degrees(herr)) > float(c["heading_tol_deg"]):
+                self.state = "aligning"
+                tmax = float(c["turn_max"])
+                turn = max(-tmax, min(tmax, float(c["kp"]) * herr))
+                if abs(turn) < 0.6 * tmax:
+                    turn = math.copysign(0.6 * tmax, herr)
+                self.err_deg = math.degrees(herr)
+                self.msg = f"{self.goal[0]} · yöne dönüyor ({self.err_deg:+.0f}°)"
+                self.cmd = (0.0, -turn)
+                return self._stuck_check(now, x, y, th)
+        if self._at_goal:
+            self._at_goal = False
             self.trips += 1
             if self.shuttle:
                 self.state = "waiting"
@@ -515,6 +641,7 @@ class Navigator:
                 self._start_plan(replan=True)
             self.cmd = (0.0, 0.0)
             self._prev_err = None
+            self._prog = None
             return self.cmd
         if self.state == "blocked":
             self.state = "driving"
@@ -530,6 +657,11 @@ class Navigator:
             if d < best_d:
                 best_i, best_d = i, d
         self._idx = best_i
+        if best_d > float(c["off_path_m"]) and not self._replanning and now - self._offpath_t > 3.0:
+            # kaydı / itildi / elle kaydırıldı: bulunduğu yerden yeni yol
+            self._offpath_t = now
+            log.info("Rotadan %.2f m saptı — yeni yol hesaplanıyor", best_d)
+            self._start_plan(replan=True)
         L = float(c["lookahead_m"])
         ti = best_i
         while ti < len(pts) - 1 and math.hypot(pts[ti][0] - x, pts[ti][1] - y) < L:
@@ -563,10 +695,46 @@ class Navigator:
                 thr *= max(dist_goal / sr, 0.0)
             if f is not None and f < slow_d:
                 thr *= max((f - stop_d) / max(slow_d - stop_d, 1e-3), 0.0)
+            # virajdan önce yavaşla: önümüzdeki corner_look_m içinde yol ne kadar kırılıyor
+            self.corner = self._corner_factor(pts, best_i)
+            thr *= self.corner
             thr = max(thr, min(float(c["min_speed"]), spd))
         self.msg = (f"{self.goal[0]} · kalan {dist_goal:.1f} m · açı {self.err_deg:+.0f}°"
                     + (" · yerinde dönüyor" if self.state == "rotating" else ""))
         self.cmd = (thr, -turn)                              # direksiyon > 0 = sağa
+        return self._stuck_check(now, x, y, th)
+
+    def _corner_factor(self, pts, i0) -> float:
+        c = self.cfg
+        look = float(c["corner_look_m"])
+        lo = min(max(float(c["corner_slow"]), 0.0), 1.0)
+        if lo >= 1.0 or i0 >= len(pts) - 2:
+            return 1.0
+        a0 = math.atan2(pts[i0 + 1][1] - pts[i0][1], pts[i0 + 1][0] - pts[i0][0])
+        dist, dmax, j = 0.0, 0.0, i0 + 1
+        while j < len(pts) - 1 and dist < look:
+            dist += math.dist(pts[j - 1], pts[j])
+            a = math.atan2(pts[j + 1][1] - pts[j][1], pts[j + 1][0] - pts[j][0])
+            dmax = max(dmax, abs(wrap_pi(a - a0)))
+            j += 1
+        return 1.0 - (1.0 - lo) * min(dmax / (math.pi / 2), 1.0)
+
+    def _stuck_check(self, now, x, y, th):
+        """Komut verildiği halde araç ne ilerliyor ne dönüyorsa (sıkıştı, teker patinaj, motor
+        kapalı) dur — aksi halde motorlar boşuna yüklenir."""
+        thr, steer = self.cmd
+        moving_cmd = abs(thr) > 0.05 or abs(steer) > 0.15
+        if not moving_cmd or self._prog is None:
+            self._prog = (now, x, y, th)
+            return self.cmd
+        t0, x0, y0, th0 = self._prog
+        if math.hypot(x - x0, y - y0) > 0.08 or abs(wrap_pi(th - th0)) > math.radians(8):
+            self._prog = (now, x, y, th)
+        elif now - t0 > float(self.cfg["stuck_s"]):
+            self.stop(f"araç {self.cfg['stuck_s']:.0f} sn komuta rağmen ilerlemedi "
+                      "(sıkıştı, patinaj ya da motor gücü yok) — kontrol et")
+            self.state = "error"
+            return (0.0, 0.0)
         return self.cmd
 
     def snapshot(self) -> dict:
@@ -582,5 +750,6 @@ class Navigator:
             "shuttle": self.shuttle, "trips": self.trips,
             "front_m": None if self.front_m is None else round(self.front_m, 2),
             "err_deg": round(self.err_deg, 1),
+            "corner": round(self.corner, 2),
             "cmd": [round(self.cmd[0], 3), round(self.cmd[1], 3)],
         }

@@ -1,0 +1,10 @@
+# Bilgisayarda demo modu için (Pi'de install.sh her şeyi kurar, bu dosya gerekmez)
+#   pip install -r requirements-pc.txt
+#   pip install ./vendor/BreezySLAM/python      # SLAM haritası + otonom sürüş için (C derleyici ister)
+#   python -m rover --demo
+aiohttp>=3.8
+pyyaml>=6.0
+pyserial>=3.5
+numpy>=1.22
+opencv-python-headless>=4.5   # isteğe bağlı: hızlı duvar mesafesi hesabı ve USB kamera
+pytest>=7                      # testler için

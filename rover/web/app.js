@@ -591,7 +591,7 @@ function drawLidar() {
       if (S) { const [px, py, th] = S.map.pose_px; robot(ctx, px * k, py * k, (th * Math.PI) / 180, dz, S.map.localize ? "#22c55e" : undefined); }
       if (poseDrag) {
         const a = Math.atan2(poseDrag.y2 - poseDrag.y1, poseDrag.x2 - poseDrag.x1);
-        robot(ctx, poseDrag.x1 * k, poseDrag.y1 * k, a, dz, "#facc15");
+        robot(ctx, poseDrag.x1 * k, poseDrag.y1 * k, a, dz, poseDrag.point ? (poseDrag.point === "A" ? "#f59e0b" : "#a78bfa") : "#facc15");
       }
       ctx.restore();
       if (S) {
@@ -645,7 +645,8 @@ function setNavTool(t) {
   $("lid").classList.toggle("tool", !!navTool);
   if (navTool && lidView !== "map") setLidView("map");
   if (navTool) toast({ pose: "Haritada aracın olduğu yere tıkla ve baktığı yöne sürükle.",
-    A: "Haritada A noktasına (yükleme yeri) tıkla.", B: "Haritada B noktasına (boşaltma yeri) tıkla.",
+    A: "Haritada A noktasına (yükleme yeri) tıkla. Sürüklersen araç oraya o yöne bakarak varır.",
+    B: "Haritada B noktasına (boşaltma yeri) tıkla. Sürüklersen araç oraya o yöne bakarak varır.",
     go: "Gitmek istediğin yere tıkla." }[navTool]);
 }
 document.querySelectorAll("#navTool button").forEach((b) => (b.onclick = () => setNavTool(b.dataset.t)));
@@ -657,7 +658,9 @@ $("lid").addEventListener("pointerdown", (e) => {
   if (!navTool || lidView !== "map") return;
   const p = canvasToMap(e);
   if (navTool === "pose") { poseDrag = { x1: p.x, y1: p.y, x2: p.x + 1, y2: p.y }; $("lid").setPointerCapture(e.pointerId); lidDirty = true; return; }
-  if (navTool === "A" || navTool === "B") { send({ type: "point_set", name: navTool, px: p.x, py: p.y }); setNavTool(null); return; }
+  if (navTool === "A" || navTool === "B") {
+    poseDrag = { x1: p.x, y1: p.y, x2: p.x, y2: p.y, point: navTool }; $("lid").setPointerCapture(e.pointerId); lidDirty = true; return;
+  }
   if (navTool === "go") {
     const t = navTool; setNavTool(null);
     ask("Araç seçtiğin noktaya kendi kendine gidecek. Yol açık ve güvenli mi?", "Git", () => send({ type: "nav_go", px: p.x, py: p.y }));
@@ -668,7 +671,10 @@ $("lid").addEventListener("pointerup", () => {
   if (!poseDrag) return;
   const d = poseDrag; poseDrag = null;
   const deg = (Math.atan2(d.y2 - d.y1, d.x2 - d.x1) * 180) / Math.PI;
-  send({ type: "set_pose", px: d.x1, py: d.y1, screen_deg: deg });
+  if (d.point) {
+    const dragged = Math.hypot(d.x2 - d.x1, d.y2 - d.y1) * mapView.sc > 3;   // kısa tık = yönsüz nokta
+    send({ type: "point_set", name: d.point, px: d.x1, py: d.y1, ...(dragged ? { screen_deg: deg } : {}) });
+  } else send({ type: "set_pose", px: d.x1, py: d.y1, screen_deg: deg });
   setNavTool(null); lidDirty = true;
 });
 function goTo(target, shuttle) {
@@ -700,6 +706,15 @@ function drawNavLayer(ctx, k, dpr) {
   for (const [name, xy] of Object.entries(pts)) {
     const [px, py] = mToPx(xy[0], xy[1]);
     const col = name === "A" ? "#f59e0b" : name === "B" ? "#a78bfa" : "#e2e8f0";
+    if (xy.length > 2 && xy[2] != null) {                 // varış yönü oku
+      const a = (-xy[2] * Math.PI) / 180, L = 22 * dpr;
+      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 3 * dpr; ctx.beginPath();
+      ctx.moveTo(px * k, py * k); ctx.lineTo(px * k + Math.cos(a) * L, py * k + Math.sin(a) * L); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(px * k + Math.cos(a) * (L + 6 * dpr), py * k + Math.sin(a) * (L + 6 * dpr));
+      ctx.lineTo(px * k + Math.cos(a + 2.5) * 8 * dpr + Math.cos(a) * L, py * k + Math.sin(a + 2.5) * 8 * dpr + Math.sin(a) * L);
+      ctx.lineTo(px * k + Math.cos(a - 2.5) * 8 * dpr + Math.cos(a) * L, py * k + Math.sin(a - 2.5) * 8 * dpr + Math.sin(a) * L);
+      ctx.fill();
+    }
     ctx.fillStyle = col; ctx.beginPath(); ctx.arc(px * k, py * k, 9 * dpr, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = "#0b0f14"; ctx.font = `800 ${11 * dpr}px system-ui`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText(name.slice(0, 2), px * k, py * k + 0.5 * dpr); ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
@@ -709,7 +724,7 @@ function mToPx(x, y) {
   const m = S.map, half = m.size_m / 2, res = m.size_px / m.size_m;
   return [(x + half) * res, m.size_px - (y + half) * res];
 }
-const NAV_TXT = { idle: "beklemede", planning: "yol hesaplanıyor", driving: "gidiyor", rotating: "yerinde dönüyor",
+const NAV_TXT = { idle: "beklemede", planning: "yol hesaplanıyor", driving: "gidiyor", rotating: "yerinde dönüyor", aligning: "varış yönüne dönüyor",
   blocked: "ENGEL — bekliyor", waiting: "noktada bekliyor", arrived: "vardı", error: "HATA" };
 function navRender() {
   const n = S.nav, m = S.map;
@@ -718,8 +733,9 @@ function navRender() {
   mode.textContent = m.localize ? `harita: ${m.loaded} (donduruldu, konum bulunuyor)` : (m.slam ? "haritalama sürüyor (kayıtlı harita yüklü değil)" : "SLAM yok");
   mode.className = "navmode" + (m.localize ? " loc" : "");
   const st = $("navSt");
-  const cls = { driving: "run", rotating: "run", planning: "run", arrived: "ok", error: "bad", blocked: "wait", waiting: "wait" }[n.state] || "";
-  const extra = n.active && n.shuttle.length ? ` · mekik ${n.shuttle.join("↔")} · ${n.trips} varış` : "";
+  const cls = { driving: "run", rotating: "run", aligning: "run", planning: "run", arrived: "ok", error: "bad", blocked: "wait", waiting: "wait" }[n.state] || "";
+  const extra = (n.state === "driving" && n.corner < 0.98 ? ` · viraj ×${n.corner.toFixed(2)}` : "")
+    + (n.active && n.shuttle.length ? ` · mekik ${n.shuttle.join("↔")} · ${n.trips} varış` : "");
   const txt = n.state === "idle" && !n.msg ? st._h0 || st.textContent : `${NAV_TXT[n.state] || n.state}${n.msg ? " · " + n.msg : ""}${extra}`;
   if (!st._h0) st._h0 = st.innerHTML;
   if (n.state === "idle" && !n.msg) { if (st.innerHTML !== st._h0) st.innerHTML = st._h0; st.className = "navst"; }
